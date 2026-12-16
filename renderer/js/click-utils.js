@@ -205,9 +205,12 @@ export function buildClickSchedule(descriptor, opts = {}) {
   // rhythmic (or are a short pickup already fully covered by the extended
   // count-off above) — the recording still plays them in full, they just
   // aren't double-clicked.
+  // A beat flagged `countIn` in the descriptor is a hand-placed count-in inside
+  // the song (e.g. after a free break) — treat it like count-off so the guide
+  // voice counts it.
   beats.forEach((b, i) => {
     if (i < anchorIdx) return;
-    clicks.push({ songT: b.t, accent: isAccentIdx(i), countOff: false });
+    clicks.push({ songT: b.t, accent: isAccentIdx(i), countOff: !!b.countIn });
   });
 
   // Mid-song tempo changes get their own count-off in the new tempo, replacing
@@ -224,6 +227,79 @@ export function buildClickSchedule(descriptor, opts = {}) {
     countOffCount,
     firstClickSongTime,
     songStartDelay: countOffCount * interval0,
-    clicks: withCountOffs,
+    clicks: applyCountVoice(withCountOffs, numerator),
   };
+}
+
+/**
+ * Mark which count-off clicks the guide voice speaks, MultiTracks style:
+ * over the last two bars of every count-off run it says "1 . 2 ." (half-time)
+ * then "1 2 3 4" (every beat). Earlier bars of a long count-off stay clicks
+ * only. A run shorter than two bars gets just the every-beat bar.
+ *
+ * A "run" is a stretch of consecutive clicks with `countOff: true` — the
+ * opening count-off, a tempo-change count-off, or descriptor `countIn` beats.
+ * Returns new click objects; voiced ones carry `voice: <number to say>`.
+ * Numbers above `maxVoice` (no recording for them) are left silent.
+ *
+ * @param clicks     chronological [{songT, accent, countOff}]
+ * @param numerator  beats per bar
+ */
+export function applyCountVoice(clicks, numerator, maxVoice = 7) {
+  const n = Math.max(1, Math.round(numerator) || 4);
+  const out = clicks.map(c => ({ ...c }));
+  const halfBeat = Math.ceil(n / 2) + 1; // where "2" falls in the half-time bar
+  let i = 0;
+  while (i < out.length) {
+    if (!out[i].countOff) { i++; continue; }
+    let j = i;
+    while (j < out.length && out[j].countOff) j++;
+    const len = j - i; // run is out[i .. j-1]
+    // Every-beat bar: the last n clicks of the run (or fewer, aligned to the end).
+    const lastBar = Math.min(n, len);
+    for (let k = 0; k < lastBar; k++) {
+      const num = n - lastBar + 1 + k;
+      if (num <= maxVoice) out[j - lastBar + k].voice = num;
+    }
+    // Half-time bar: the n clicks before that, only if the run has them all.
+    if (len >= 2 * n) {
+      const start = j - 2 * n;
+      out[start].voice = 1;
+      if (halfBeat <= n && 2 <= maxVoice) out[start + halfBeat - 1].voice = 2;
+    }
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * Insert subdivision clicks between consecutive schedule clicks, mirroring the
+ * plain metronome's Subdivision setting (1 = off, 2 = eighths, 3 = triplets,
+ * 4 = sixteenths). Added clicks carry `type` ('eighth' | 'subdivision') so the
+ * scheduler can voice them like the metronome panel does; the final click is
+ * subdivided using the previous gap.
+ *
+ * @param clicks       chronological [{songT, accent, countOff}]
+ * @param subdivision  1..4
+ */
+export function applySubdivision(clicks, subdivision) {
+  const n = Math.round(subdivision);
+  if (!(n > 1) || clicks.length < 2) return clicks;
+  const out = [];
+  for (let i = 0; i < clicks.length; i++) {
+    const ck = clicks[i];
+    out.push(ck);
+    const next = clicks[i + 1];
+    const gap = next ? next.songT - ck.songT : ck.songT - clicks[i - 1].songT;
+    if (!(gap > 0)) continue;
+    for (let k = 1; k < n; k++) {
+      out.push({
+        songT: ck.songT + (gap * k) / n,
+        accent: false,
+        countOff: !!ck.countOff,
+        type: (n === 4 && k === 2) ? 'eighth' : 'subdivision',
+      });
+    }
+  }
+  return out;
 }

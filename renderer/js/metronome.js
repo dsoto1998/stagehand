@@ -130,6 +130,7 @@ function setBpm(v) {
 }
 
 function getBpm() { return bpm; }
+function getSubdivision() { return subdivision; }
 function setVolume(v) { volume = v; }
 function setSubdivision(s) {
   subdivision = s;
@@ -176,8 +177,40 @@ let clickAnchorCtx = 0;    // ctx.currentTime that corresponds to clickAnchorSon
 let clickAnchorSong = 0;   // song-timeline seconds
 let clickOffset = 0;       // user trim, seconds (+ = click later)
 let clickTimer = null;
+let clickMuted = false;   // Perform-only mute: silences the click schedule, not the plain metronome
 let clickRunning = false;
 const CLICK_LOOKAHEAD = 0.12;
+
+// Guide voice for count-offs ("1 . 2 . 1 2 3 4"): one AudioBuffer per number,
+// loaded by guide-voice.js. Independent of the click mute — a guide track and
+// a click are separate things, so muting the click keeps the count.
+const voiceBuffers = {};   // number -> AudioBuffer
+let voiceEnabled = true;
+let voiceVolume = 1.0;   // relative to the click, 0..2 (Settings slider)
+
+function scheduleVoice(time, num) {
+  const buf = voiceBuffers[num];
+  if (!buf) return;
+  const c = resume();
+  const source = c.createBufferSource();
+  source.buffer = buf;
+  const gainNode = c.createGain();
+  // Rides the metronome volume slider like the clicks do; the recordings peak
+  // around -6 dBFS, so x1.5 puts the voice roughly level with a synth click.
+  gainNode.gain.value = volume * VOLUME_MULTIPLIER * 1.5 * voiceVolume;
+  source.connect(gainNode);
+  gainNode.connect(getMetronomeGain());
+  source.start(time);
+}
+
+function setVoiceBuffers(bufs) {
+  for (const k of Object.keys(voiceBuffers)) delete voiceBuffers[k];
+  Object.assign(voiceBuffers, bufs || {});
+}
+function hasVoice() { return Object.keys(voiceBuffers).length > 0; }
+function setVoiceEnabled(v) { voiceEnabled = !!v; }
+function getVoiceEnabled() { return voiceEnabled; }
+function setVoiceVolume(v) { voiceVolume = Math.max(0, v); }
 
 function clickCtxTime(ck) {
   return clickAnchorCtx + (ck.songT - clickAnchorSong) + clickOffset;
@@ -195,9 +228,10 @@ function clickScheduler() {
     // Honour the Accent toggle here too, not just in the plain metronome path
     // above — with accents off every click is the same sound, which is what you
     // want when playing to a click rather than counting bars.
-    if (t >= c.currentTime) {
-      scheduleNote(t, (accentEnabled && ck.accent) ? 'accent' : 'quarter');
+    if (t >= c.currentTime && !clickMuted) {
+      scheduleNote(t, (accentEnabled && ck.accent) ? 'accent' : (ck.type || 'quarter'));
     }
+    if (t >= c.currentTime && voiceEnabled && ck.voice) scheduleVoice(t, ck.voice);
     clickScheduled[clickIdx] = true;
     clickIdx++;
   }
@@ -239,6 +273,8 @@ function reanchorClickSchedule(anchorCtxTime, anchorSongTime) {
   // so already-scheduled clicks can never be revisited.
 }
 
+function setClickMuted(m) { clickMuted = !!m; }
+function getClickMuted() { return clickMuted; }
 function setClickOffset(sec) { clickOffset = sec; }
 
 function stopClickSchedule() {
@@ -252,7 +288,7 @@ function stopClickSchedule() {
 
 function isClickScheduleActive() { return clickRunning; }
 
-export const Metronome = { start, stop, setBpm, getBpm, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, setClickOffset, stopClickSchedule, isClickScheduleActive };
+export const Metronome = { start, stop, setBpm, getBpm, getSubdivision, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, setClickMuted, getClickMuted, setClickOffset, stopClickSchedule, isClickScheduleActive, setVoiceBuffers, hasVoice, setVoiceEnabled, getVoiceEnabled, setVoiceVolume };
 
 
 // ─── TAP TEMPO ───────────────────────────────────────────────

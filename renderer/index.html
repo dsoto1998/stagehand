@@ -171,6 +171,28 @@
               </div>
             </div>
           </div>
+          <div class="sp-divider"></div>
+          <div class="sp-sec-hdr open" data-sec="aud-voice">
+            <span class="sp-section-label">Count-off Voice</span>
+            <svg class="sp-sec-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="sp-sec-body open" id="sp-sec-aud-voice">
+            <div class="sp-sec-body-inner">
+              <div class="sp-row sp-col">
+                <label class="sp-label" for="sp-voice-root">Guide samples folder</label>
+                <input type="text" id="sp-voice-root" class="sp-select" spellcheck="false">
+              </div>
+              <div class="sp-row">
+                <label class="sp-label" for="sp-voice-lang">Language</label>
+                <select id="sp-voice-lang" class="sp-select"></select>
+              </div>
+              <div class="sp-row">
+                <label class="sp-label" for="sp-voice-level">Voice level</label>
+                <input type="range" id="sp-voice-level" min="0" max="200" value="100">
+              </div>
+              <div class="sp-row"><span id="sp-voice-status" class="sp-label"></span></div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -247,6 +269,7 @@
                 <option value="custom" disabled>Custom</option>
               </select>
               <button id="mm-subdiv-btn" class="mm-subdiv-btn" title="Subdivision" aria-label="Subdivision">♩</button>
+              <button id="mm-mute-btn" class="mm-play hidden" title="Mute click" aria-label="Mute click"></button>
               <button id="mm-play-btn" class="mm-play" title="Start / Stop metronome" aria-label="Start metronome"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7 3 21 12 7 21 7 3"/></svg></button>
             </div>
             <select id="mm-subdiv-select" class="hidden" title="Subdivision">
@@ -257,6 +280,7 @@
             </select>
             <div class="mm-accent-row">
               <button id="mm-accent-btn" class="mm-accent-btn active" title="Toggle beat accents">Accent</button>
+              <button id="mm-voice-btn" class="mm-accent-btn active" title="Spoken count-off">Voice</button>
             </div>
             <div class="mm-vol-group">
               <div class="mp-row mp-row-center">
@@ -454,20 +478,11 @@
           <div class="panel-title">Perform</div>
           <span class="library-count" id="perform-count-label"></span>
         </div>
-        <p class="perform-intro">Songs with a click track. Playback starts with a 2-bar count-off in the song's opening time signature.</p>
+        <p class="perform-intro">Songs with a click track. Click a song to play it — it starts with a 2-bar count-off in the song's opening time signature.</p>
         <div id="perform-list" class="perform-list"></div>
+        <!-- Click offset + "Click starts at" are hidden for now (logic kept in perform-panel.js). -->
         <div id="perform-transport" class="perform-transport hidden">
-          <div class="perform-transport-top">
-            <span id="perform-current-name" class="perform-current-name">—</span>
-            <span id="perform-status" class="perform-status"></span>
-          </div>
           <div class="perform-transport-row">
-            <span id="perform-scrub-time" class="perform-scrub-time">0:00</span>
-            <input type="range" id="perform-scrub" class="perform-scrub-bar" min="0" max="0" step="0.1" value="0">
-            <span id="perform-scrub-duration" class="perform-scrub-time">0:00</span>
-          </div>
-          <div class="perform-transport-row">
-            <button id="perform-play-btn" class="perform-play-btn">▶  Count in</button>
             <div class="perform-offset-group">
               <label for="perform-offset">Click offset</label>
               <input type="range" id="perform-offset" min="-150" max="150" step="5" value="0">

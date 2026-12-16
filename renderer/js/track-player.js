@@ -40,7 +40,9 @@ export class TrackPlayer {
     const isPrefetched = await invoke('audio_check_prefetch', { trackId: this.trackId });
     let result = null;
     if (isPrefetched) {
-      result = await invoke('audio_load_file', { path: '', ...invokeArgs });
+      // The entry can be evicted between the check and the load (cache is
+      // size-bounded) — fall through to a normal file load instead of failing.
+      try { result = await invoke('audio_load_file', { path: '', ...invokeArgs }); } catch { result = null; }
     }
     if (!result) {
       result = await invoke('audio_load_file', { path: filePath, ...invokeArgs });

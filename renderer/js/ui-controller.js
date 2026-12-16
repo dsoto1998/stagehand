@@ -5,11 +5,12 @@ import { ICONS } from './icons.js';
 import * as LibraryManager from './library-manager.js';
 import { TrackPlayer, players } from './track-player.js';
 import { Metronome, TapTempo } from './metronome.js';
+import { VOICE_LANGUAGES, loadGuideVoice, getVoiceSettings, setVoiceSettings, defaultVoiceRoot } from './guide-voice.js';
 import { renderWaveform, buildWaveformLayers, renderPlayerWaveform } from './waveform.js';
 import * as ArtworkManager from './artwork-manager.js';
 import { listen, invoke, writeAudioFile, scanLibraryDir, convertFileSrc } from './tauri-api.js';
 import { initGuitarPanel } from './guitar-panel.js';
-import { initPerformPanel, markQueued, refreshPerformData, isPerforming } from './perform-panel.js';
+import { initPerformPanel, markQueued, refreshPerformData, isPerforming, isPerformTrack, performToggle, performSeek, performResubdivide, disarmPerform } from './perform-panel.js';
 
 
 // ─── KEY CONSTANTS ────────────────────────────────────────────
@@ -937,6 +938,8 @@ function updateMiniplayerProgress(frac, t, duration) {
 }
 
 document.getElementById('mp-play').addEventListener('click', () => {
+  // A song armed in the Perform tab: play/pause runs the count-off + click session.
+  if (isPerformTrack(currentPlayingId)) { performToggle(); return; }
   if (!currentPlayingId) {
     if (tracks.length === 0) return;
     const sorted = [...tracks].sort((a, b) => a.name.localeCompare(b.name));
@@ -1041,6 +1044,7 @@ if ('mediaSession' in navigator) {
     if (!currentPlayingId) return;
     const player = players[currentPlayingId];
     if (!player) return;
+    disarmPerform();
     player.stop();
     hideMiniplayer();
     renderCurrentTab();
@@ -1062,6 +1066,7 @@ if (window.__TAURI__) {
     if (!currentPlayingId) return;
     const player = players[currentPlayingId];
     if (!player) return;
+    disarmPerform();
     player.stop();
     hideMiniplayer();
     renderCurrentTab();
@@ -1323,6 +1328,7 @@ function seekPlayer(player, frac) {
   _lastMs   = performance.now();
   _seekAt   = performance.now();
   player.seek(frac);
+  if (isPerformTrack(currentPlayingId) && player.duration) performSeek(frac * player.duration);
 }
 
 // Apply frac visually — single point of truth for ball + canvas.
@@ -1589,6 +1595,7 @@ async function handleRelocate(trackId) {
     notify('File not found', 'error');
     return;
   }
+  invoke('audio_cache_invalidate', { trackId }).catch(() => {}); // old file's decode is stale
   track.filePath = newPath;
   track._missing = false;
   await LibraryManager.saveMeta({ id: trackId, filePath: newPath });
@@ -1617,6 +1624,7 @@ async function playTrack(id, fromPlaylistId, slotIdx) {
   const track = tracks.find(t => t.id === id);
   if (!track) return;
   if (isPerforming()) { notify('Stop the Perform session first', 'error'); return; }
+  disarmPerform(); // a normal library play takes the bottom player back from Perform
 
   // Track which playlist context launched this playback
   if (fromPlaylistId !== undefined) {
@@ -1744,6 +1752,7 @@ function buildArtThumb(track) {
 
 // Paint artwork onto already-rendered rows (called after async cache warm)
 function refreshRowArt() {
+  refreshPerformData(); // Perform rows show artwork too
   document.querySelectorAll('#track-list .track-row[data-id]').forEach(row => {
     const track = tracks.find(t => t.id === row.dataset.id);
     if (!track) return;
@@ -3275,6 +3284,7 @@ async function deleteTrackById(trackId) {
   if (player) player.stop();
   if (currentPlayingId === trackId) hideMiniplayer();
   delete players[trackId];
+  invoke('audio_cache_invalidate', { trackId }).catch(() => {});
   await LibraryManager.remove(trackId);
   tracks = tracks.filter(t => t.id !== trackId);
   renderCurrentTab();
@@ -4007,8 +4017,48 @@ document.querySelectorAll('.nav-item[data-panel]').forEach(item => {
     item.classList.add('active');
     const panelId = 'panel-' + item.dataset.panel;
     document.getElementById(panelId).classList.add('active');
+    syncMetroLock(item.dataset.panel === 'perform');
   });
 });
+
+// Perform plays the click from the song's own beat grid, so BPM / time
+// signature / tap are read-only while that tab is open (volume, subdivision
+// and accent still apply to the Perform click).
+let metroLocked = false;
+function syncMetroLock(locked = metroLocked) {
+  metroLocked = locked;
+  ['mm-bpm-minus', 'mm-bpm-plus', 'mm-bpm-display', 'mm-tap-btn', 'mm-timesig-select']
+    .forEach(id => { document.getElementById(id).disabled = locked; });
+  document.getElementById('mm-bpm-inline').classList.add('hidden');
+  document.getElementById('mm-bpm-display').classList.remove('hidden');
+  document.getElementById('metro-body').classList.toggle('mm-locked', locked);
+  // Plain metronome playback can't run alongside a Perform click, so its play
+  // button is swapped for a mute button that silences the Perform click.
+  // Also swap while a session plays on another tab, so the plain metronome
+  // can't be started on top of the Perform click.
+  const swap = locked || isPerforming();
+  document.getElementById('mm-play-btn').classList.toggle('hidden', swap);
+  document.getElementById('mm-mute-btn').classList.toggle('hidden', !swap);
+  if (swap) Metronome.stop();
+  syncMetroMini();
+  syncMuteBtn();
+}
+
+function syncMuteBtn() {
+  const muted = Metronome.getClickMuted();
+  const btn = document.getElementById('mm-mute-btn');
+  btn.innerHTML = muted ? ICONS.volumeOff : ICONS.volume;
+  btn.classList.toggle('muted', muted);
+  btn.title = muted ? 'Unmute click' : 'Mute click';
+  btn.setAttribute('aria-label', btn.title);
+}
+document.getElementById('mm-mute-btn').addEventListener('click', () => {
+  const muted = !Metronome.getClickMuted();
+  Metronome.setClickMuted(muted);
+  localStorage.setItem('metronomeClickMuted', muted);
+  syncMuteBtn();
+});
+Metronome.setClickMuted(localStorage.getItem('metronomeClickMuted') === 'true');
 
 // ─── GUITAR PANEL INIT ───────────────────────────────────────
 initGuitarPanel();
@@ -4018,14 +4068,42 @@ initPerformPanel({
   getTracks: () => tracks,
   getMasterVolume: () => masterVolume,
   notify: (msg, type) => notify(msg, type),
-  onBeforePerform: () => {
-    // Hand the Rust audio engine over to Perform mode: pause whatever the
-    // library transport was playing so the two don't fight over the sink.
-    const p = currentPlayingId && players[currentPlayingId];
-    if (p && p.isPlaying) { p.isPlaying = false; p._paused = false; }
-    currentPlayingId = null;
-    syncMiniplayerPlayBtn(false);
+  onBeforePerform: (id) => {
+    // Perform drives the shared bottom player: make sure it shows this song.
+    if (currentPlayingId !== id) showMiniplayer(id);
+    currentRustTrackId = id;
+    syncMiniplayerPlayBtn(true);
+    renderCurrentTab();
+    syncMetroLock();
   },
+  onArm: async (id) => {
+    // Load the picked song into the bottom player, paused, ready to count in.
+    const track = tracks.find(t => t.id === id);
+    if (!track || !track.filePath) return;
+    const prev = currentPlayingId && players[currentPlayingId];
+    if (prev && prev.isPlaying) await prev.stop();
+    if (!players[id]) {
+      players[id] = new TrackPlayer(id);
+      players[id].loopEnabled = false;
+      players[id].loopStart = 0;
+      players[id].loopEnd = 1;
+    }
+    const player = players[id];
+    player.semitones = track.semitones || 0;
+    player.cents = track.cents ?? 0;
+    player.volume = track.volume !== undefined ? track.volume : 1.0;
+    player.pauseOffset = 0;
+    const cm = track.peaks ? { peaks: track.peaks, nativeDuration: track.nativeDuration, sampleRate: track.sampleRate } : null;
+    await player.loadFile(track.filePath, cm);
+    currentRustTrackId = id;
+    showMiniplayer(id);
+    // Show the song's own tempo / meter in the (read-only) metronome panel.
+    if (!track.bpm && track.clickTrack?.tempoBpm) { Metronome.setBpm(Math.round(track.clickTrack.tempoBpm)); syncMetroMini(); }
+    if (!track.timeSig && track.clickTrack?.numerator) { applyTimeSignature(track.clickTrack.numerator, 4); renderBeatDots(track.clickTrack.numerator); }
+    syncMiniplayerPlayBtn(false);
+    renderCurrentTab();
+  },
+  onPerformStopped: () => { syncMiniplayerPlayBtn(false); renderCurrentTab(); syncMetroLock(); },
   onClickTrackReady: () => { renderCurrentTab(); },
 });
 
@@ -4620,6 +4698,7 @@ async function deleteSelectedTracks(ids) {
     if (player) player.stop();
     if (currentPlayingId === id) hideMiniplayer();
     delete players[id];
+    invoke('audio_cache_invalidate', { trackId: id }).catch(() => {});
     await LibraryManager.remove(id);
     tracks = tracks.filter(t => t.id !== id);
     selectedIds.delete(id);
@@ -4723,6 +4802,7 @@ function initSectionCollapse() {
 
 // ─── METRONOME MINIPLAYER BINDINGS ────────────────────────────
 function toggleMetronome() {
+  if (isPerforming() || document.getElementById('mm-play-btn').classList.contains('hidden')) return; // Perform owns the click bus
   resume();
   if (Metronome.isActive()) {
     Metronome.stop();
@@ -4786,6 +4866,7 @@ document.getElementById('mm-subdiv-select').addEventListener('change', function(
   const subdiv = parseInt(this.value);
   Metronome.setSubdivision(subdiv);
   localStorage.setItem('metronomeSubdiv', subdiv);
+  performResubdivide();
 });
 
 const SUBDIV_ICONS = { 1: '♩', 2: '♪', 3: '♪³', 4: '♬' };
@@ -4820,6 +4901,52 @@ document.getElementById('mm-accent-btn').addEventListener('click', function() {
   syncAccentBtns(enabled);
   localStorage.setItem('metronomeAccent', enabled);
 });
+
+// Count-off voice toggle + settings (Settings > Audio > Count-off Voice)
+function syncVoiceBtn() {
+  document.getElementById('mm-voice-btn').classList.toggle('active', Metronome.getVoiceEnabled());
+}
+document.getElementById('mm-voice-btn').addEventListener('click', function() {
+  const enabled = !Metronome.getVoiceEnabled();
+  Metronome.setVoiceEnabled(enabled);
+  localStorage.setItem('metronomeVoice', enabled);
+  syncVoiceBtn();
+});
+
+async function reloadGuideVoice() {
+  const status = document.getElementById('sp-voice-status');
+  const res = await loadGuideVoice();
+  status.textContent = res.ok
+    ? `Loaded ${res.count} count numbers`
+    : 'No count recordings found in that folder';
+}
+
+async function initGuideVoice() {
+  Metronome.setVoiceEnabled(localStorage.getItem('metronomeVoice') !== 'false');
+  syncVoiceBtn();
+  const level = parseInt(localStorage.getItem('guideVoiceLevel') || '100', 10);
+  Metronome.setVoiceVolume(level / 100);
+
+  const { root, lang } = getVoiceSettings();
+  const rootInput = document.getElementById('sp-voice-root');
+  const langSel = document.getElementById('sp-voice-lang');
+  const levelInput = document.getElementById('sp-voice-level');
+  rootInput.value = root || await defaultVoiceRoot();
+  langSel.innerHTML = VOICE_LANGUAGES.map(l => `<option value="${l}">${l === 'Portugese' ? 'Portuguese' : l}</option>`).join('');
+  langSel.value = lang;
+  levelInput.value = level;
+  updateRangeFill(levelInput);
+
+  rootInput.addEventListener('change', () => { setVoiceSettings({ root: rootInput.value.trim() }); reloadGuideVoice(); });
+  langSel.addEventListener('change', () => { setVoiceSettings({ lang: langSel.value }); reloadGuideVoice(); });
+  levelInput.addEventListener('input', () => {
+    Metronome.setVoiceVolume(levelInput.value / 100);
+    localStorage.setItem('guideVoiceLevel', levelInput.value);
+    updateRangeFill(levelInput);
+  });
+  await reloadGuideVoice();
+}
+initGuideVoice();
 
 // ─── TIME SIGNATURE ───────────────────────────────────────────
 function syncTimeSigUI(num, den) {
@@ -4971,6 +5098,7 @@ function onLoopDragUp() {
 // Loop toggle button
 document.getElementById('mp-loop-btn').addEventListener('click', () => {
   if (!currentPlayingId) return;
+  if (isPerformTrack(currentPlayingId)) { notify('Looping is not available in Perform', 'error'); return; }
   const player = players[currentPlayingId];
   player.setLoopEnabled(!player.loopEnabled);
   syncLoopActiveState(player);
@@ -5073,6 +5201,7 @@ document.getElementById('mp-loop-btn').addEventListener('click', () => {
   listen('playback_ended', () => {
     const player = players[currentPlayingId];
     if (player) { player.isPlaying = false; player.pauseOffset = 0; player._paused = false; }
+    if (isPerformTrack(currentPlayingId)) { syncMiniplayerPlayBtn(false); return; } // Perform songs don't auto-advance
     const next = getAutoNextTrack(currentPlayingId);
     if (next) {
       if (next.slotIdx !== null) {
