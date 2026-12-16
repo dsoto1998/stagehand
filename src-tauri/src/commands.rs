@@ -79,12 +79,9 @@ pub async fn audio_load_file(
     // Check prefetch cache before reading the file
     if let Some(ref tid) = track_id {
         let prefetch_arc = state.0.lock().prefetch.clone();
-        let mut cache = prefetch_arc.lock();
-        let hit = cache.as_ref().map_or(false, |e| e.track_id == *tid);
-        if hit {
-            let entry = cache.take().unwrap();
-            drop(cache);
-            let result = state.0.lock().apply_prefetch_entry(entry);
+        let hit = prefetch_arc.lock().get(tid);
+        if let Some(entry) = hit {
+            let result = state.0.lock().apply_prefetch_entry(&entry);
             log::info!("[stagehand] audio_load_file: prefetch HIT for {} ({:.0}ms)", tid, t0.elapsed().as_millis());
             return Ok(result);
         } else {
@@ -117,7 +114,7 @@ pub async fn audio_check_prefetch(
     track_id: String,
 ) -> Result<bool, String> {
     let prefetch_arc = state.0.lock().prefetch.clone();
-    let hit = prefetch_arc.lock().as_ref().map_or(false, |e| e.track_id == track_id);
+    let hit = prefetch_arc.lock().contains(&track_id);
     Ok(hit)
 }
 
@@ -138,6 +135,19 @@ pub async fn audio_prefetch(
 
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
+        {
+            let mut cache = prefetch_arc.lock();
+            // get() (not contains()) so an already-cached "next track" is
+            // refreshed to most-recently-used and survives until it's played.
+            if cache.get(&track_id).is_some() || !cache.begin_decode(&track_id) {
+                drop(cache);
+                if !keep { let _ = std::fs::remove_file(&path); }
+                return; // cached or already decoding — nothing to do
+            }
+        }
+        struct Release(Arc<Mutex<crate::audio::DecodeCache>>, String);
+        impl Drop for Release { fn drop(&mut self) { self.0.lock().end_decode(&self.1); } }
+        let _release = Release(prefetch_arc.clone(), track_id.clone());
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => { log::warn!("[stagehand] audio_prefetch: read failed: {e}"); return; }
@@ -162,13 +172,24 @@ pub async fn audio_prefetch(
             Some(p) => p,
             None => compute_peaks(&samples, channels as usize, 600),
         };
-        *prefetch_arc.lock() = Some(PrefetchEntry::new(
+        prefetch_arc.lock().insert(Arc::new(PrefetchEntry::new(
             track_id.clone(), raw_bytes, samples, channels, sample_rate, peaks, duration,
-        ));
+        )));
         log::info!("[stagehand] audio_prefetch: {} ready in {:.0}ms", track_id, t0.elapsed().as_millis());
     });
 
     Ok(()) // returns immediately — decode continues on OS thread
+}
+
+/// Forget a track's decoded audio — call when its file is replaced, relocated or deleted.
+#[tauri::command]
+pub async fn audio_cache_invalidate(
+    state: State<'_, EngineState>,
+    track_id: String,
+) -> Result<(), String> {
+    let prefetch_arc = state.0.lock().prefetch.clone();
+    prefetch_arc.lock().remove(&track_id);
+    Ok(())
 }
 
 #[tauri::command]

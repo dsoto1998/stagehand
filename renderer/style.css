@@ -3091,6 +3091,7 @@
   }
   .mm-play:hover { border-color: var(--accent); color: var(--accent); }
   .mm-play:active { transform: scale(0.95); }
+  .mm-play.muted { color: var(--red); border-color: var(--red); }
   .mm-play.running { color: var(--accent); border-color: var(--accent); background: var(--accent-glow); }
 
   .mm-beat-dots {
@@ -3867,36 +3868,7 @@
   padding: 4px 10px 10px;
 }
 
-.perform-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border: 0.5px solid var(--border);
-  border-radius: 6px;
-  margin-bottom: 4px;
-  cursor: pointer;
-  background: var(--bg-card);
-}
-.perform-row:hover { background: var(--bg-hover); }
-.perform-row.selected { border-color: var(--accent); background: var(--bg-active); }
-.perform-row-main { flex: 1; min-width: 0; }
-.perform-row-name {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 14px;
-  color: var(--text-primary);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.perform-row-sub {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  color: var(--text-secondary);
-}
-.perform-row-dur {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  color: var(--text-dim);
-}
+
 
 .perform-transport {
   border-top: 0.5px solid var(--border);
@@ -3904,35 +3876,7 @@
   background: var(--bg-panel);
 }
 .perform-transport.hidden { display: none; }
-.perform-transport-top {
-  display: flex; justify-content: space-between; align-items: baseline;
-  margin-bottom: 8px;
-}
-.perform-current-name {
-  font-family: 'Rajdhani', sans-serif; font-weight: 700;
-  font-size: 15px; color: var(--text-primary);
-}
-.perform-status {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px; color: var(--accent);
-}
 .perform-transport-row { display: flex; align-items: center; gap: 16px; }
-.perform-play-btn {
-  font-family: 'Barlow Condensed', sans-serif;
-  font-size: 14px; font-weight: 600;
-  padding: 8px 20px;
-  border: 0.5px solid var(--accent);
-  border-radius: 6px;
-  background: var(--accent-glow);
-  color: var(--accent);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.perform-play-btn:hover { background: var(--accent); color: var(--bg-base); }
-.perform-play-btn.performing {
-  border-color: var(--red); color: var(--red); background: transparent;
-}
-.perform-play-btn.performing:hover { background: var(--red); color: #fff; }
 .perform-offset-group {
   display: flex; align-items: center; gap: 8px;
   font-family: 'JetBrains Mono', monospace; font-size: 10px;
@@ -3969,11 +3913,6 @@
 .perform-anchor-reset:hover { border-color: var(--accent); color: var(--accent); }
 .perform-anchor-reset.active { border-color: var(--accent); color: var(--accent); background: var(--accent-glow); }
 
-.perform-scrub-time {
-  font-family: 'JetBrains Mono', monospace; font-size: 10px;
-  color: var(--text-dim); min-width: 32px;
-}
-.perform-scrub-bar { flex: 1; }
 
 .queue-row {
   display: grid;
@@ -4009,3 +3948,13 @@
   font-size: 15px; cursor: pointer; line-height: 1;
 }
 .queue-row-x:hover { color: var(--red); }
+
+/* Perform tab: BPM / time signature / tap are read-only */
+#metro-body.mm-locked .mm-adj,
+#metro-body.mm-locked .mm-tap-btn,
+#metro-body.mm-locked #mm-timesig-select,
+#metro-body.mm-locked .mm-bpm-display {
+  opacity: 0.45;
+  cursor: default;
+  pointer-events: none;
+}

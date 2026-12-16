@@ -5,6 +5,8 @@ import {
   openingInterval,
   buildClickSchedule,
   applyTempoChangeCountOffs,
+  applySubdivision,
+  applyCountVoice,
 } from '../renderer/js/click-utils.js';
 
 /**
@@ -296,5 +298,73 @@ describe('applyTempoChangeCountOffs', () => {
     const s = buildClickSchedule(d, { countOffBars: 2 });
     const mid = s.clicks.filter(c => c.countOff && c.songT > beats[8].t);
     expect(mid.length).toBeGreaterThan(0);
+  });
+});
+
+describe('applySubdivision', () => {
+  const base = [
+    { songT: 0, accent: true, countOff: false },
+    { songT: 1, accent: false, countOff: false },
+    { songT: 2, accent: false, countOff: false },
+  ];
+  it('is a no-op for subdivision 1', () => {
+    expect(applySubdivision(base, 1)).toBe(base);
+  });
+  it('inserts eighths at the midpoint (last click uses the previous gap)', () => {
+    const out = applySubdivision(base, 2);
+    expect(out.map(c => c.songT)).toEqual([0, 0.5, 1, 1.5, 2, 2.5]);
+    expect(out[1]).toMatchObject({ accent: false, type: 'subdivision' });
+  });
+  it('voices the middle sixteenth as an eighth', () => {
+    const out = applySubdivision(base.slice(0, 2), 4);
+    expect(out.map(c => c.type)).toEqual([undefined, 'subdivision', 'eighth', 'subdivision', undefined, 'subdivision', 'eighth', 'subdivision']);
+  });
+});
+
+describe('applyCountVoice', () => {
+  const run = (count, extra = 0) => [
+    ...Array.from({ length: count }, (_, i) => ({ songT: i * 0.5, accent: false, countOff: true })),
+    ...Array.from({ length: extra }, (_, i) => ({ songT: (count + i) * 0.5, accent: false, countOff: false })),
+  ];
+  const voices = cs => cs.map(c => c.voice ?? null);
+
+  it('says "1 . 2 ." then "1 2 3 4" over a 2-bar 4/4 count-off', () => {
+    expect(voices(applyCountVoice(run(8, 2), 4))).toEqual([1, null, 2, null, 1, 2, 3, 4, null, null]);
+  });
+
+  it('only voices the last two bars of a long count-off', () => {
+    const v = voices(applyCountVoice(run(16), 4));
+    expect(v.slice(0, 8).every(x => x === null)).toBe(true);
+    expect(v.slice(8)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+  });
+
+  it('voices just the every-beat bar for a one-bar count-off', () => {
+    expect(voices(applyCountVoice(run(4, 1), 4))).toEqual([1, 2, 3, 4, null]);
+  });
+
+  it('counts 5/4 as "1 . . 2 ." then 1-5', () => {
+    expect(voices(applyCountVoice(run(10), 5))).toEqual([1, null, null, 2, null, 1, 2, 3, 4, 5]);
+  });
+
+  it('voices a mid-song count-in run separately', () => {
+    const cs = [...run(8, 4), ...Array.from({ length: 4 }, (_, i) => ({ songT: 10 + i * 0.4, accent: false, countOff: true })), { songT: 12, accent: true, countOff: false }];
+    expect(voices(applyCountVoice(cs, 4)).slice(12)).toEqual([1, 2, 3, 4, null]);
+  });
+
+  it('does not mutate its input', () => {
+    const cs = run(8);
+    applyCountVoice(cs, 4);
+    expect(cs.some(c => 'voice' in c)).toBe(false);
+  });
+});
+
+describe('buildClickSchedule count voice', () => {
+  it('marks descriptor countIn beats as count-off and voices them', () => {
+    const beats = Array.from({ length: 16 }, (_, i) => ({ t: 1 + i * 0.5, pos: (i % 4) + 1 }));
+    for (let i = 8; i < 12; i++) beats[i].countIn = true;
+    const { clicks } = buildClickSchedule({ beats, numerator: 4 });
+    const song = clicks.filter(c => c.songT >= 1);
+    expect(song.slice(8, 12).map(c => c.voice)).toEqual([1, 2, 3, 4]);
+    expect(clicks.filter(c => c.songT < 1).map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
   });
 });

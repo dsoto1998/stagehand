@@ -102,6 +102,91 @@ impl PrefetchEntry {
             duration,
         }
     }
+
+    /// Approximate resident size: decoded f32 PCM plus the raw file bytes.
+    pub fn size_bytes(&self) -> usize {
+        self.audio.samples.len() * std::mem::size_of::<f32>() + self.raw_bytes.len()
+    }
+}
+
+/// Byte budget for decoded songs kept in memory. A 4-minute 44.1 kHz stereo
+/// track is ~85 MB of f32 PCM (+ its file bytes), so 1 GiB holds roughly a
+/// full 8-song set. Oldest-used songs are evicted first once over budget.
+pub const DECODE_CACHE_BUDGET_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Releases a track's in-flight decode claim when the decode thread ends,
+/// whether it finished, errored or bailed early.
+struct InflightGuard {
+    cache: Arc<Mutex<DecodeCache>>,
+    track_id: Option<String>,
+    active: bool,
+}
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if self.active {
+            if let Some(t) = &self.track_id { self.cache.lock().end_decode(t); }
+        }
+    }
+}
+
+/// LRU cache of fully decoded tracks, bounded by bytes rather than count (song
+/// sizes vary ~10x between a 3-minute MP3 and a 10-minute 96 kHz WAV).
+/// `entries` is ordered least- to most-recently used. The newest entry is always
+/// kept, even if it alone exceeds the budget. Evicted entries that are still
+/// playing stay alive through their `Arc` until playback moves on.
+pub struct DecodeCache {
+    entries: Vec<Arc<PrefetchEntry>>,
+    /// Track ids with a decode currently running, so a prefetch and a load of
+    /// the same song don't both hold a full decode in memory at once.
+    inflight: Vec<String>,
+    budget: usize,
+}
+
+impl DecodeCache {
+    pub fn new(budget: usize) -> Self {
+        Self { entries: Vec::new(), inflight: Vec::new(), budget }
+    }
+
+    pub fn contains(&self, track_id: &str) -> bool {
+        self.entries.iter().any(|e| e.track_id == track_id)
+    }
+
+    /// Look up a track and mark it most-recently used.
+    pub fn get(&mut self, track_id: &str) -> Option<Arc<PrefetchEntry>> {
+        let idx = self.entries.iter().position(|e| e.track_id == track_id)?;
+        let entry = self.entries.remove(idx);
+        self.entries.push(Arc::clone(&entry));
+        Some(entry)
+    }
+
+    pub fn insert(&mut self, entry: Arc<PrefetchEntry>) {
+        self.entries.retain(|e| e.track_id != entry.track_id);
+        self.entries.push(entry);
+        while self.entries.len() > 1 && self.total_bytes() > self.budget {
+            let evicted = self.entries.remove(0);
+            log::info!("[stagehand] decode cache: evicted {} ({} MB)", evicted.track_id, evicted.size_bytes() / (1024 * 1024));
+        }
+    }
+
+    /// Drop a track's decode (file replaced/relocated/deleted).
+    pub fn remove(&mut self, track_id: &str) {
+        self.entries.retain(|e| e.track_id != track_id);
+    }
+
+    /// Claim a decode slot for `track_id`; false if one is already running.
+    pub fn begin_decode(&mut self, track_id: &str) -> bool {
+        if self.inflight.iter().any(|t| t == track_id) { return false; }
+        self.inflight.push(track_id.to_string());
+        true
+    }
+
+    pub fn end_decode(&mut self, track_id: &str) {
+        self.inflight.retain(|t| t != track_id);
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.entries.iter().map(|e| e.size_bytes()).sum()
+    }
 }
 
 // ── Public API types ─────────────────────────────────────────────────────────
@@ -562,7 +647,7 @@ pub struct AudioEngine {
     audio_sr: Arc<AtomicU32>,
     audio_ch: Arc<AtomicU32>,
     ended: Arc<AtomicBool>,
-    pub prefetch: Arc<Mutex<Option<PrefetchEntry>>>,
+    pub prefetch: Arc<Mutex<DecodeCache>>,
     /// Ordered VST3 plugin chain. Live input passes through each plugin in sequence.
     pub vst_chain: Arc<Mutex<Vec<VstHost>>>,
     /// Parked (unloaded-but-kept-alive) plugin instances, reused by path on reload.
@@ -650,7 +735,7 @@ impl AudioEngine {
             audio_sr,
             audio_ch,
             ended,
-            prefetch: Arc::new(Mutex::new(None)),
+            prefetch: Arc::new(Mutex::new(DecodeCache::new(DECODE_CACHE_BUDGET_BYTES))),
             vst_chain: Arc::new(Mutex::new(Vec::new())),
             vst_parked: Arc::new(Mutex::new(Vec::new())),
             app,
@@ -672,7 +757,7 @@ impl AudioEngine {
         self.load_impl(bytes, Some(peaks), Some(duration), Some(sample_rate), track_id)
     }
 
-    pub fn apply_prefetch_entry(&self, entry: PrefetchEntry) -> LoadResult {
+    pub fn apply_prefetch_entry(&self, entry: &PrefetchEntry) -> LoadResult {
         // Prefetch has both raw bytes and decoded audio — seek works instantly
         *self.raw_bytes.lock() = Some(Arc::clone(&entry.raw_bytes));
         *self.decoded_slot.lock() = Some(Arc::clone(&entry.audio));
@@ -683,7 +768,7 @@ impl AudioEngine {
         LoadResult {
             duration: entry.duration,
             sample_rate: entry.audio.sample_rate,
-            peaks: entry.peaks,
+            peaks: entry.peaks.clone(),
         }
     }
 
@@ -722,23 +807,49 @@ impl AudioEngine {
         let gen_arc = Arc::clone(&self.decode_generation);
         let dur_arc = Arc::clone(&self.duration_us);
         let app_bg = self.app.clone();
+        let cache = Arc::clone(&self.prefetch);
+        // Claim the decode slot so a concurrent prefetch of this song skips.
+        // (If one is already running we still decode for the live engine slot,
+        // but only the claimant inserts into the cache.)
+        let owns_decode = track_id.as_deref().map_or(false, |t| cache.lock().begin_decode(t));
         std::thread::spawn(move || {
+            let _guard = InflightGuard { cache: Arc::clone(&cache), track_id: track_id.clone(), active: owns_decode };
             let bytes_vec: Vec<u8> = (*raw).to_vec();
             let Ok((samples, ch, sr)) = decode_to_samples(bytes_vec) else { return };
-            if gen_arc.load(Ordering::SeqCst) != gen { return; }
             if ch == 0 || sr == 0 { return; }
             let total_frames = samples.len() / ch as usize;
             let bg_duration = total_frames as f64 / sr as f64;
+            let bg_peaks = match cached_peaks {
+                Some(p) => p,
+                None => compute_peaks(&samples, ch as usize, 600),
+            };
+            let audio = Arc::new(DecodedAudio { samples, channels: ch, sample_rate: sr });
+
+            // Keep the decode for the next play of this song even if the user
+            // has already moved on to another track — the cache is what makes
+            // a replay instant. Only the live engine slots are generation-gated.
+            if let (Some(tid), true) = (track_id.as_ref(), owns_decode) {
+                cache.lock().insert(Arc::new(PrefetchEntry {
+                    track_id: tid.clone(),
+                    raw_bytes: Arc::clone(&raw),
+                    audio: Arc::clone(&audio),
+                    peaks: bg_peaks.clone(),
+                    // Same duration the first load reported, so a cache hit
+                    // doesn't shift the seek bar / loop end between plays.
+                    duration: cached_duration.unwrap_or(bg_duration),
+                }));
+            }
+
+            if gen_arc.load(Ordering::SeqCst) != gen { return; }
             dur_arc.store((bg_duration * 1_000_000.0) as u64, Ordering::SeqCst);
             if emit_peaks {
-                let bg_peaks = compute_peaks(&samples, ch as usize, 600);
                 let _ = app_bg.emit("peaks_ready", serde_json::json!({
                     "track_id": track_id,
                     "duration": bg_duration,
                     "peaks": bg_peaks,
                 }));
             }
-            *decoded_slot.lock() = Some(Arc::new(DecodedAudio { samples, channels: ch, sample_rate: sr }));
+            *decoded_slot.lock() = Some(audio);
             log::info!("[stagehand] background decode complete, dur={:.1}s", bg_duration);
         });
 
@@ -1103,6 +1214,53 @@ pub fn semitones_to_pitch_scale(semitones: i32, cents: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── DecodeCache ───────────────────────────────────────────────────────────
+
+    fn entry(id: &str, floats: usize) -> Arc<PrefetchEntry> {
+        Arc::new(PrefetchEntry::new(id.into(), Vec::new(), vec![0.0; floats], 2, 44100, Vec::new(), 1.0))
+    }
+
+    #[test]
+    fn cache_evicts_least_recently_used_over_budget() {
+        // each entry = 100 floats = 400 bytes; budget fits two
+        let mut c = DecodeCache::new(900);
+        c.insert(entry("a", 100));
+        c.insert(entry("b", 100));
+        assert!(c.get("a").is_some());      // "a" is now newest, "b" oldest
+        c.insert(entry("c", 100));          // over budget -> evict "b"
+        assert!(c.contains("a") && c.contains("c"));
+        assert!(!c.contains("b"));
+    }
+
+    #[test]
+    fn cache_keeps_newest_even_if_over_budget() {
+        let mut c = DecodeCache::new(10);
+        c.insert(entry("big", 1000));
+        assert!(c.contains("big"));
+        c.insert(entry("big2", 1000));
+        assert!(!c.contains("big") && c.contains("big2"));
+    }
+
+    #[test]
+    fn cache_remove_and_inflight_dedup() {
+        let mut c = DecodeCache::new(10_000);
+        c.insert(entry("a", 100));
+        c.remove("a");
+        assert!(!c.contains("a"));
+        assert!(c.begin_decode("b"));
+        assert!(!c.begin_decode("b"));   // second claimant is refused
+        c.end_decode("b");
+        assert!(c.begin_decode("b"));
+    }
+
+    #[test]
+    fn cache_reinsert_replaces_not_duplicates() {
+        let mut c = DecodeCache::new(10_000);
+        c.insert(entry("a", 100));
+        c.insert(entry("a", 100));
+        assert_eq!(c.total_bytes(), 400);
+    }
 
     // ── semitones_to_pitch_scale ──────────────────────────────────────────────
 

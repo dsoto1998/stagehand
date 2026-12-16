@@ -5,9 +5,10 @@
 //   #panel-perform  — songs that have a click track; plays them with a 2-bar
 //                     count-off, click locked to the recording.
 //
-// Playback in Perform mode goes through TrackPlayer directly (same Rust engine
-// as the library); the click is the Web Audio metronome, re-anchored to the
-// reported song position on every playback_progress event.
+// Perform has no transport of its own: picking a song "arms" it in the bottom
+// player, whose play/pause/scrub then drive the count-off + click session.
+// The click is the Web Audio metronome, re-anchored to the reported song
+// position on every playback_progress event.
 
 import * as LibraryManager from './library-manager.js';
 import { TrackPlayer, players } from './track-player.js';
@@ -15,15 +16,25 @@ import { Metronome } from './metronome.js';
 import { getCtx, resume } from './audio-engine.js';
 import { listen, invoke } from './tauri-api.js';
 import { formatTime } from './ui-utils.js';
-import { buildClickSchedule } from './click-utils.js';
+import { buildClickSchedule, applySubdivision } from './click-utils.js';
+import { ICONS } from './icons.js';
+import { getCachedArtwork } from './artwork-manager.js';
 
 const OFFSET_KEY = 'stagehand_perform_offset'; // milliseconds
+
+// The click-offset slider and "Click starts at" override are hidden in the UI.
+// While hidden, any previously saved values are ignored (not deleted) so the
+// click always follows the tempo map exactly. Flip to true when the controls
+// come back.
+const TRIM_CONTROLS_ENABLED = false;
 
 let deps = {
   getTracks: () => [],
   getMasterVolume: () => 1,
   notify: () => {},
   onBeforePerform: () => {},
+  onArm: () => {},
+  onPerformStopped: () => {},
   onClickTrackReady: () => {},
 };
 
@@ -36,11 +47,11 @@ let starting = false; // true from the first click until performing flips true (
 let performPlayer = null;
 let performTrackId = null;
 let startWatchRaf = null;
-let offsetMs = parseInt(localStorage.getItem(OFFSET_KEY) || '0', 10) || 0;
+let offsetMs = TRIM_CONTROLS_ENABLED ? (parseInt(localStorage.getItem(OFFSET_KEY) || '0', 10) || 0) : 0;
 let currentAutoAnchor = null; // sidecar's anchorT for the currently-selected song, for the input's placeholder
-let startAtSec = 0;    // scrub position — where the NEXT "Count in" should start playback from
-let scrubDragging = false; // true while the user is actively dragging the scrub bar
-let performClicks = null;  // full sched.clicks for the active Perform session — reused to rebuild the schedule on a mid-session seek
+let startAtSec = 0;    // where the NEXT play should start from (0 = full count-off; >0 = jump straight in)
+let performClicks = null;  // full click list (subdivisions included) for the active Perform session — reused to rebuild the schedule on a mid-session seek
+let performBaseClicks = null; // beat-level clicks before subdivision, so a live Subdivision change can re-expand
 
 // ─── init ────────────────────────────────────────────────────
 
@@ -48,9 +59,7 @@ export function initPerformPanel(options = {}) {
   deps = { ...deps, ...options };
 
   wireOffsetSlider();
-  wirePerformTransport();
   wireAnchorControl();
-  wireScrubBar();
 
   listen('clicktrack_progress', e => onJobEvent(e.payload)).catch(() => {});
   listen('clicktrack_done', e => onJobDone(e.payload)).catch(() => {});
@@ -58,7 +67,6 @@ export function initPerformPanel(options = {}) {
   listen('playback_progress', e => {
     if (!performing) return;
     Metronome.reanchorClickSchedule(getCtx().currentTime, e.payload.position);
-    if (!scrubDragging) updateScrubPosition(e.payload.position);
   }).catch(() => {});
   listen('playback_ended', () => { if (performing) stopPerform(); }).catch(() => {});
 
@@ -198,57 +206,61 @@ function renderPerformList() {
   }
 
   list.innerHTML = rows.map(t => {
-    const sub = [t.artist, t.timeSig, t.clickTrack.tempoBpm ? `${Math.round(t.clickTrack.tempoBpm)} bpm` : '']
-      .filter(Boolean).join(' · ');
+    const loaded = t.id === selectedPerformId;
+    const playingNow = performing && t.id === performTrackId;
+    const art = getCachedArtwork(t);
+    const bpm = t.clickTrack.tempoBpm ? String(Math.round(t.clickTrack.tempoBpm)) : (t.bpm ? String(t.bpm) : '');
     return `
-      <div class="perform-row ${t.id === selectedPerformId ? 'selected' : ''}" data-id="${escAttr(t.id)}">
-        <div class="perform-row-main">
-          <div class="perform-row-name">${escHtml(t.name)}</div>
-          <div class="perform-row-sub">${escHtml(sub)}</div>
+      <div class="track-row perform-row${loaded ? ' playing' : ''}" data-id="${escAttr(t.id)}">
+        <div class="row-art${art ? '' : ' row-art-empty'}">${art ? `<img src="${escAttr(art)}" alt="">` : ''}</div>
+        <div class="row-play-area">
+          <div class="row-play-indicator"></div>
+          <button class="row-play-btn" data-id="${escAttr(t.id)}" aria-label="${playingNow ? 'Pause' : 'Play'}">${playingNow ? ICONS.pause : ICONS.play}</button>
         </div>
-        <div class="perform-row-dur">${t.duration ? formatTime(t.duration) : ''}</div>
+        <div class="row-name-col"><div class="row-name">${escHtml(t.name)}</div></div>
+        <div class="row-artist">${escHtml(t.artist || '')}</div>
+        <div class="row-bpm">${escHtml(bpm)}</div>
+        <div class="row-timesig">${escHtml(t.timeSig || '')}</div>
+        <div class="row-dur">${t.duration ? formatTime(t.duration) : '--:--'}</div>
       </div>`;
   }).join('');
 
   list.querySelectorAll('.perform-row').forEach(row => {
-    row.addEventListener('click', () => selectPerform(row.dataset.id));
+    row.addEventListener('click', () => activatePerformRow(row.dataset.id));
   });
 }
 
-function selectPerform(id) {
-  if (performing) return;
+/** Row click / play button: same behavior as a library row — play it, or
+ * toggle pause when it's already the loaded song. */
+let activating = false; // true while a row click is still arming/starting — ignores overlapping clicks
+async function activatePerformRow(id) {
+  resume(); // keep the AudioContext resume inside the user gesture
+  if (activating || starting) return;
+  activating = true;
+  try {
+    if (id === selectedPerformId) { performToggle(); return; }
+    await selectPerform(id);
+    if (selectedPerformId === id) await startPerform();
+  } finally {
+    activating = false;
+  }
+}
+
+async function selectPerform(id) {
+  if (performing) stopPerform();
   selectedPerformId = id;
+  startAtSec = 0;
   renderPerformList();
   const t = deps.getTracks().find(x => x.id === id);
-  const nameEl = document.getElementById('perform-current-name');
-  if (nameEl) nameEl.textContent = t ? t.name : '—';
-  const bar = document.getElementById('perform-transport');
-  if (bar) bar.classList.toggle('hidden', !t);
-  setPerformButton(false);
-  setPerformStatus('');
   refreshAnchorControl(t);
-  resetScrubBar(t);
-}
-
-function resetScrubBar(track) {
-  const bar = document.getElementById('perform-scrub');
-  const durLabel = document.getElementById('perform-scrub-duration');
-  const timeLabel = document.getElementById('perform-scrub-time');
-  if (!bar) return;
-  startAtSec = 0;
-  const duration = track?.duration || 0;
-  bar.max = String(duration);
-  bar.value = '0';
-  if (durLabel) durLabel.textContent = formatTime(duration);
-  if (timeLabel) timeLabel.textContent = formatTime(0);
-}
-
-function updateScrubPosition(sec) {
-  const bar = document.getElementById('perform-scrub');
-  const timeLabel = document.getElementById('perform-scrub-time');
-  if (!bar) return;
-  bar.value = String(sec);
-  if (timeLabel) timeLabel.textContent = formatTime(sec);
+  if (!t) return;
+  // Load the song into the shared bottom player (paused, not yet counting in).
+  try {
+    await deps.onArm(id);
+  } catch (e) {
+    console.error('[stagehand] Perform arm failed:', e);
+    deps.notify('Could not load song for Perform', 'error');
+  }
 }
 
 async function refreshAnchorControl(track) {
@@ -293,42 +305,6 @@ function wireOffsetSlider() {
   });
 }
 
-function wireScrubBar() {
-  const bar = document.getElementById('perform-scrub');
-  const timeLabel = document.getElementById('perform-scrub-time');
-  if (!bar) return;
-
-  bar.addEventListener('mousedown', () => { scrubDragging = true; });
-
-  bar.addEventListener('input', () => {
-    if (timeLabel) timeLabel.textContent = formatTime(parseFloat(bar.value) || 0);
-  });
-
-  bar.addEventListener('change', () => {
-    scrubDragging = false;
-    const sec = parseFloat(bar.value) || 0;
-    startAtSec = sec;
-    if (performing && performPlayer) {
-      const frac = performPlayer.duration ? sec / performPlayer.duration : 0;
-      performPlayer.seek(frac).catch(() => {});
-      // reanchorClickSchedule alone can't handle this: its scan cursor only
-      // ever advances (a click that already fired is never rescheduled, to
-      // guard against double-firing — see metronome.js). Seeking backward
-      // leaves it pointed at a far-later click than the new position, so it
-      // just waits for real time to catch up to that click's stale projected
-      // time — sometimes minutes away, which reads as "the click stopped".
-      // A full restart re-filters from the new position and gives the
-      // scheduler a fresh cursor, forward or backward.
-      restartClickScheduleFrom(sec);
-    }
-  });
-}
-
-function wirePerformTransport() {
-  const btn = document.getElementById('perform-play-btn');
-  if (btn) btn.addEventListener('click', () => (performing ? stopPerform() : startPerform()));
-}
-
 function wireAnchorControl() {
   const input = document.getElementById('perform-anchor');
   const resetBtn = document.getElementById('perform-anchor-reset');
@@ -359,18 +335,6 @@ function wireAnchorControl() {
 
 function fmtOffset(ms) { return `${ms > 0 ? '+' : ''}${ms} ms`; }
 
-function setPerformButton(isPerforming) {
-  const btn = document.getElementById('perform-play-btn');
-  if (!btn) return;
-  btn.textContent = isPerforming ? '■  Stop' : '▶  Count in';
-  btn.classList.toggle('performing', isPerforming);
-}
-
-function setPerformStatus(text) {
-  const el = document.getElementById('perform-status');
-  if (el) el.textContent = text;
-}
-
 async function startPerform() {
   if (starting || performing) return; // guards against a second click landing
   const id = selectedPerformId;       // before `performing` flips true below —
@@ -397,8 +361,12 @@ async function startPerform() {
   }
   const sched = buildClickSchedule(descriptor, {
     countOffBars: 2,
-    anchorOverrideSec: track.clickTrack?.anchorOverrideSec,
+    anchorOverrideSec: TRIM_CONTROLS_ENABLED ? track.clickTrack?.anchorOverrideSec : undefined,
   });
+  // Inherit the metronome panel's Subdivision (volume + accent are read live
+  // by Metronome itself, so they already apply to Perform clicks).
+  performBaseClicks = sched.clicks;
+  sched.clicks = applySubdivision(sched.clicks, Metronome.getSubdivision());
   if (!sched.clicks.length) {
     starting = false;
     deps.notify('Click track has no beats', 'error');
@@ -413,12 +381,12 @@ async function startPerform() {
   const anchorSongTime = startFrom > 0 ? startFrom : sched.firstClickSongTime;
   if (!scheduledClicks.length) {
     starting = false;
-    deps.notify('Scrub position is past the last click — move it earlier', 'error');
+    deps.notify('Seek position is past the last click — move it earlier', 'error');
     return;
   }
   performClicks = sched.clicks; // kept for restartClickScheduleFrom() on a later mid-session seek
 
-  deps.onBeforePerform();
+  deps.onBeforePerform(id);
 
   performPlayer = players[id] || (players[id] = new TrackPlayer(id));
   performPlayer.semitones = track.semitones || 0;
@@ -436,6 +404,7 @@ async function startPerform() {
   } catch (e) {
     starting = false;
     deps.notify('Could not decode audio for Perform', 'error');
+    deps.onPerformStopped(); // onBeforePerform already flipped the player to "playing"
     return;
   }
 
@@ -443,8 +412,6 @@ async function startPerform() {
     performing = true;
     starting = false;
     performTrackId = id;
-    setPerformButton(true);
-    setPerformStatus(startFrom > 0 ? 'Playing' : 'Counting in…');
     renderPerformList();
 
     const anchorCtx = ctx.currentTime + 0.2;
@@ -463,7 +430,6 @@ async function startPerform() {
       if (!performing) return;
       if (ctx.currentTime >= audioStartCtx) {
         performPlayer.play(startFrom, effVol)
-          .then(() => setPerformStatus('Playing'))
           .catch(e => {
             console.error('[stagehand] Perform song playback failed:', e);
             deps.notify('Could not start song playback: ' + (e?.message || e), 'error');
@@ -479,8 +445,7 @@ async function startPerform() {
     deps.notify('Could not start Perform playback: ' + (e?.message || e), 'error');
     performing = false;
     starting = false;
-    setPerformButton(false);
-    setPerformStatus('');
+    deps.onPerformStopped();
   }
 }
 
@@ -493,7 +458,6 @@ function restartClickScheduleFrom(sec) {
   const filtered = performClicks.filter(c => c.songT >= sec);
   if (!filtered.length) {
     Metronome.stopClickSchedule();
-    setPerformStatus('Playing (past last click)');
     return;
   }
   Metronome.stopClickSchedule();
@@ -502,10 +466,10 @@ function restartClickScheduleFrom(sec) {
     anchorSongTime: sec,
     offsetSec: offsetMs / 1000,
   });
-  setPerformStatus('Playing');
 }
 
-function stopPerform() {
+function stopPerform({ keepPosition = false } = {}) {
+  const wasPerforming = performing;
   performing = false;
   starting = false;
   if (startWatchRaf) { cancelAnimationFrame(startWatchRaf); startWatchRaf = null; }
@@ -514,12 +478,54 @@ function stopPerform() {
   performPlayer = null;
   performTrackId = null;
   performClicks = null;
-  setPerformButton(false);
-  setPerformStatus('');
+  performBaseClicks = null;
+  if (!keepPosition) startAtSec = 0;
   renderPerformList();
+  if (wasPerforming) deps.onPerformStopped();
 }
 
 export function isPerforming() { return performing; }
+
+/** True when `id` is the song currently armed in the Perform panel. */
+export function isPerformTrack(id) { return !!id && id === selectedPerformId; }
+
+/** Bottom-player play/pause for the armed song: count in / jump in, or pause. */
+export function performToggle() {
+  if (performing) {
+    startAtSec = performPlayer ? performPlayer.currentTime : startAtSec;
+    stopPerform({ keepPosition: true });
+  } else {
+    startPerform();
+  }
+}
+
+/** Bottom-player seek (seconds) while a Perform song is loaded. */
+export function performSeek(sec) {
+  // During the count-off the song hasn't started and audio/click are locked
+  // to the start time already captured — a seek then is ignored.
+  if (performing && !performPlayer?.isPlaying) return;
+  startAtSec = sec;
+  // The player itself was already seeked by the caller; only the click
+  // schedule needs rebuilding (see restartClickScheduleFrom).
+  if (performing) restartClickScheduleFrom(sec);
+}
+
+/** The metronome panel's Subdivision changed — re-voice the running click. */
+export function performResubdivide() {
+  // Before the song audio starts (count-off) the schedule is anchored to the
+  // count-off timing; leave it alone and let the next start pick this up.
+  if (!performing || !performBaseClicks || !performPlayer?.isPlaying) return;
+  performClicks = applySubdivision(performBaseClicks, Metronome.getSubdivision());
+  restartClickScheduleFrom(performPlayer.currentTime);
+}
+
+/** Drop the armed song (a normal library play took over the player). */
+export function disarmPerform() {
+  if (performing) stopPerform();
+  selectedPerformId = null;
+  startAtSec = 0;
+  renderPerformList();
+}
 
 // ─── helpers ─────────────────────────────────────────────────
 

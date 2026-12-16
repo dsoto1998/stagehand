@@ -86,6 +86,7 @@ pub fn run() {
             commands::audio_load_file,
             commands::audio_prefetch,
             commands::audio_check_prefetch,
+            commands::audio_cache_invalidate,
             commands::open_url,
             commands::library_check_paths,
             commands::open_audio_files_dialog,
