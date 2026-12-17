@@ -4046,3 +4046,42 @@
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   border-radius: 4px;
 }
+
+/* ── STAGE LOOK: SIZES AND SHAPES ─────────────────────────
+   Bigger type, taller rows and pill buttons, so the app reads
+   from a music stand. --row-h must match ROW_H in ui-controller.js
+   (the virtual-scroll row height). */
+:root { --row-h: 56px; --r-pill: 999px; }
+
+html, body { font-size: 15px; }
+
+/* Sentence-case labels instead of tracked capitals */
+#topbar .logo, #topbar .tagline,
+.panel-title, .nav-section-label, .sp-section-label, .section-hdr-label,
+.ctrl-label, .lib-sort-btn, .lib-col-key-label, .lib-col-bpm-label,
+.lib-col-timesig-label, .lib-col-xpose-label, .pl-col-label,
+.gp-card-hdr, .gp-label, .gp-preset-hdr {
+  text-transform: none;
+  letter-spacing: 0;
+}
+#topbar .logo { font-size: 21px; font-weight: 700; letter-spacing: -0.01em; }
+.panel-title { font-size: 34px; font-weight: 700; letter-spacing: -0.01em; }
+.nav-section-label, .section-hdr-label { font-weight: 600; }
+
+/* Sidebar */
+.nav-item { font-size: 16px; padding-top: 12px; padding-bottom: 12px; }
+
+/* Rows */
+.track-row, .artist-row, .album-row { height: var(--row-h); }
+.row-art { width: 44px; height: 44px; border-radius: 6px; }
+.row-name { font-size: 16px; }
+.lib-tab { font-size: 15px; }
+.perform-row { height: 64px; }
+.perform-row .row-art { width: 48px; height: 48px; }
+
+/* Pill buttons */
+.btn, .sp-btn-small, .mm-accent-btn, .mm-tap-btn { border-radius: var(--r-pill); }
+
+/* Filled play button in the miniplayer */
+#mp-transport #mp-play { width: 44px; height: 44px; background: var(--accent); color: var(--bg-base); border-radius: 50%; }
+#mp-transport #mp-play:hover { background: var(--accent-dim); color: var(--bg-base); }
