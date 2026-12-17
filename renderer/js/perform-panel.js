@@ -10,12 +10,13 @@
 // The click is the Web Audio metronome, re-anchored to the reported song
 // position on every playback_progress event.
 
+import { placeMenu, placeSubmenu } from './menus.js';
 import * as LibraryManager from './library-manager.js';
-import { TrackPlayer, players, stemsInfo } from './track-player.js';
+import { TrackPlayer, players, stemsInfo, loadingTracks } from './track-player.js';
 import { Metronome } from './metronome.js';
 import { getCtx, resume } from './audio-engine.js';
 import { listen, invoke } from './tauri-api.js';
-import { formatTime } from './ui-utils.js';
+import { formatTime, performKey, sortPerformTracks, subdivBadge } from './ui-utils.js';
 import { buildClickSchedule, buildSegueEntrySchedule, openingNumerator, applySubdivision } from './click-utils.js';
 import { ICONS } from './icons.js';
 import { getCachedArtwork } from './artwork-manager.js';
@@ -72,6 +73,7 @@ export function initPerformPanel(options = {}) {
   wireOffsetSlider();
   wireAnchorControl();
   wirePerformContextMenu();
+  wirePerformSortBar();
 
   listen('clicktrack_progress', e => onJobEvent(e.payload)).catch(() => {});
   listen('clicktrack_done', e => onJobDone(e.payload)).catch(() => {});
@@ -216,7 +218,7 @@ function renderQueue() {
   ];
 
   if (!entries.length) {
-    list.innerHTML = '<div class="perform-empty">Nothing has been requested yet.<br>Right-click a song in the Library and choose <b>Create Click Track</b> or <b>Separate Guitar Stem</b>.</div>';
+    list.innerHTML = '<div class="perform-empty">No jobs yet. Click tracks and guitar stems you request from the Library show up here.</div>';
     return;
   }
 
@@ -232,13 +234,18 @@ function renderQueue() {
         <div class="queue-row-bar"><div class="queue-row-fill ${active ? 'anim' : ''}" style="width:${pct}%"></div></div>
         <div class="queue-row-state">${escHtml(label)}</div>
         ${j.state === 'queued' || j.state === 'error'
-          ? `<button class="queue-row-x" data-cancel="${escAttr(id)}" data-kind="${kind}" title="Remove">&times;</button>`
+          ? `<button class="queue-row-x" data-cancel="${escAttr(id)}" data-kind="${kind}" title="Remove" aria-label="Remove from queue"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>`
           : '<span class="queue-row-x-spacer"></span>'}
       </div>`;
   }).join('');
 
-  list.querySelectorAll('[data-cancel]').forEach(btn => {
-    btn.addEventListener('click', () => {
+  if (!list.dataset.wired) {
+    // One delegated listener: rows are redrawn on every job event, so a click
+    // that straddles a redraw still lands.
+    list.dataset.wired = '1';
+    list.addEventListener('click', e => {
+      const btn = e.target.closest('[data-cancel]');
+      if (!btn) return;
       const id = btn.dataset.cancel;
       if (btn.dataset.kind === 'stems') {
         invoke('stems_cancel', { trackId: id }).catch(() => {});
@@ -250,7 +257,7 @@ function renderQueue() {
       renderQueue();
       updateBadge();
     });
-  });
+  }
 }
 
 function updateBadge() {
@@ -268,10 +275,49 @@ function performTracks() {
   return deps.getTracks().filter(t => t.clickTrack?.status === 'ready' && t.filePath);
 }
 
+// Sort order for the Perform list (header buttons), remembered across launches.
+const SORT_KEY = 'stagehand_perform_sort';
+const SORT_FIELDS = ['name', 'artist', 'album', 'bpm', 'timeSig', 'duration'];
+let performSort = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_KEY) || 'null');
+    if (v && SORT_FIELDS.includes(v.field) && (v.dir === 'asc' || v.dir === 'desc')) return v;
+  } catch { /* ignore */ }
+  return { field: 'artist', dir: 'asc' };
+})();
+
+function wirePerformSortBar() {
+  const bar = document.getElementById('perform-sort-bar');
+  if (!bar) return;
+  bar.addEventListener('click', e => {
+    const btn = e.target.closest('[data-sort]');
+    if (!btn) return;
+    const field = btn.dataset.sort;
+    performSort = performSort.field === field
+      ? { field, dir: performSort.dir === 'asc' ? 'desc' : 'asc' }
+      : { field, dir: 'asc' };
+    localStorage.setItem(SORT_KEY, JSON.stringify(performSort));
+    renderPerformList();
+  });
+}
+
+function paintPerformSortBar() {
+  document.querySelectorAll('#perform-sort-bar [data-sort]').forEach(b => {
+    const on = b.dataset.sort === performSort.field;
+    b.dataset.label ??= b.textContent.trim();
+    b.classList.toggle('active', on);
+    b.innerHTML = escHtml(b.dataset.label)
+      + (on ? `<span class="lib-sort-dir">${performSort.dir === 'asc' ? '↑' : '↓'}</span>` : '');
+    b.setAttribute('aria-sort', on ? (performSort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+  });
+}
+
 function renderPerformList() {
   const list = document.getElementById('perform-list');
   if (!list) return;
-  const rows = performTracks();
+  const rows = sortPerformTracks(performTracks(), performSort.field, performSort.dir);
+  paintPerformSortBar();
+  document.getElementById('perform-sort-bar')?.classList.toggle('hidden', !rows.length);
 
   const countLabel = document.getElementById('perform-count-label');
   if (countLabel) countLabel.textContent = rows.length ? `${rows.length} song${rows.length > 1 ? 's' : ''}` : '';
@@ -287,22 +333,40 @@ function renderPerformList() {
     const art = getCachedArtwork(t);
     const bpm = t.clickTrack.tempoBpm ? String(Math.round(t.clickTrack.tempoBpm)) : (t.bpm ? String(t.bpm) : '');
     return `
-      <div class="track-row perform-row${loaded ? ' playing' : ''}" data-id="${escAttr(t.id)}">
+      <div class="track-row perform-row${loaded ? ' playing' : ''}${t.id === performSelId && !loaded ? ' selected' : ''}${loadingTracks.has(t.id) ? ' is-loading' : ''}" data-id="${escAttr(t.id)}">
         <div class="row-art${art ? '' : ' row-art-empty'}">${art ? `<img src="${escAttr(art)}" alt="">` : ''}</div>
         <div class="row-play-area">
           <div class="row-play-indicator"></div>
           <button class="row-play-btn" data-id="${escAttr(t.id)}" aria-label="${playingNow ? 'Pause' : 'Play'}">${playingNow ? ICONS.pause : ICONS.play}</button>
         </div>
-        <div class="row-name-col"><div class="row-name">${escHtml(t.name)}</div>${t.stems?.status === 'ready' ? `<span class="row-stems-badge" title="Guitar stem separated">${ICONS.guitar}</span>` : ''}${segueLabel(t)}</div>
+        <div class="row-name-col"><div class="row-name">${escHtml(t.name)}</div>${t.stems?.status === 'ready' ? `<span class="row-stems-badge" title="Guitar stem separated">${ICONS.guitar}</span>` : ''}${subdivBadge(t)}${segueLabel(t)}</div>
         <div class="row-artist">${escHtml(t.artist || '')}</div>
+        <div class="row-album">${escHtml(t.album || '')}</div>
         <div class="row-bpm">${escHtml(bpm)}</div>
         <div class="row-timesig">${escHtml(t.timeSig || '')}</div>
         <div class="row-dur">${t.duration ? formatTime(t.duration) : '--:--'}</div>
       </div>`;
   }).join('');
 
-  list.querySelectorAll('.perform-row').forEach(row => {
-    row.addEventListener('click', () => activatePerformRow(row.dataset.id));
+  wirePerformListClicks(list);
+}
+
+// Click selects a row; double-click or the row's play button plays it (same as Library).
+let performSelId = null;
+function wirePerformListClicks(list) {
+  if (list.dataset.clicksWired) return;
+  list.dataset.clicksWired = '1';
+  list.addEventListener('click', e => {
+    const row = e.target.closest('.perform-row');
+    if (!row) return;
+    if (e.target.closest('.row-play-btn')) { e.stopPropagation(); activatePerformRow(row.dataset.id); return; }
+    performSelId = row.dataset.id;
+    list.querySelectorAll('.perform-row').forEach(r => r.classList.toggle('selected', r.dataset.id === performSelId));
+  });
+  list.addEventListener('dblclick', e => {
+    const row = e.target.closest('.perform-row');
+    if (!row || e.target.closest('.row-play-btn')) return;
+    activatePerformRow(row.dataset.id);
   });
 }
 
@@ -312,7 +376,7 @@ function segueLabel(t) {
   return next ? `<div class="row-segue">→ ${escHtml(next.name)}</div>` : '';
 }
 
-// ─── right-click menu: Play / Segue into ▶ / Remove Segue ─────
+// ─── right-click menu: Play / Segue Into › / Remove Segue / Click Subdivision › ─────
 
 let ctxTrackId = null;
 
@@ -320,8 +384,14 @@ function wirePerformContextMenu() {
   const list = document.getElementById('perform-list');
   const menu = document.getElementById('perform-ctx-menu');
   const sub = document.getElementById('perform-segue-submenu');
-  if (!list || !menu || !sub) return;
-  const hide = () => { menu.classList.remove('show'); sub.classList.remove('show'); };
+  const subdivSub = document.getElementById('perform-subdiv-submenu');
+  if (!list || !menu || !sub || !subdivSub) return;
+  const hide = () => { menu.classList.remove('show'); sub.classList.remove('show'); subdivSub.classList.remove('show'); };
+  const showSub = (which, item) => {
+    if (which === 'segue') { subdivSub.classList.remove('show'); if (!sub.classList.contains('show')) showSegueSubmenu(item); }
+    else if (which === 'subdiv') { sub.classList.remove('show'); if (!subdivSub.classList.contains('show')) showSubdivSubmenu(item); }
+    else { sub.classList.remove('show'); subdivSub.classList.remove('show'); }
+  };
 
   list.addEventListener('contextmenu', e => {
     const row = e.target.closest('.perform-row');
@@ -332,20 +402,34 @@ function wirePerformContextMenu() {
     const t = deps.getTracks().find(x => x.id === ctxTrackId);
     menu.querySelector('[data-perform-action="unsegue"]').classList.toggle('ctx-hidden', !t?.segueTo);
     sub.classList.remove('show');
+    subdivSub.classList.remove('show');
     placeMenu(menu, e.clientX, e.clientY);
   });
 
   menu.addEventListener('click', e => {
     const action = e.target.closest('[data-perform-action]')?.dataset.performAction;
     if (!action || !ctxTrackId) return;
-    if (action === 'segue') {
+    if (action === 'segue' || action === 'subdiv') {
       e.stopPropagation();
-      showSegueSubmenu(e.target.closest('.ctx-item'));
+      showSub(action, e.target.closest('.ctx-item'));
       return;
     }
     hide();
     if (action === 'play') activatePerformRow(ctxTrackId);
     else if (action === 'unsegue') setSegue(ctxTrackId, null);
+  });
+
+  menu.addEventListener('mouseover', e => {
+    const item = e.target.closest('.ctx-item');
+    if (!item) return;
+    showSub(item.dataset.performAction, item);
+  });
+
+  subdivSub.addEventListener('click', e => {
+    const n = parseInt(e.target.closest('[data-subdiv]')?.dataset.subdiv, 10);
+    if (!n || !ctxTrackId) return;
+    hide();
+    deps.onSetSubdivision?.(ctxTrackId, n);
   });
 
   sub.addEventListener('click', e => {
@@ -360,11 +444,12 @@ function wirePerformContextMenu() {
   list.addEventListener('scroll', hide);
 }
 
-function placeMenu(el, x, y) {
-  el.classList.add('show');
-  const r = el.getBoundingClientRect();
-  el.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) + 'px';
-  el.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) + 'px';
+function showSubdivSubmenu(anchorItem) {
+  const subdivSub = document.getElementById('perform-subdiv-submenu');
+  const t = deps.getTracks().find(x => x.id === ctxTrackId);
+  const cur = [1, 2, 3, 4].includes(t?.performSubdiv) ? t.performSubdiv : 1;
+  subdivSub.querySelectorAll('[data-subdiv]').forEach(el => el.classList.toggle('current', +el.dataset.subdiv === cur));
+  placeSubmenu(subdivSub, anchorItem);
 }
 
 function showSegueSubmenu(anchorItem) {
@@ -374,9 +459,7 @@ function showSegueSubmenu(anchorItem) {
   sub.innerHTML = others.length
     ? others.map(x => `<div class="ctx-item${t?.segueTo === x.id ? ' current' : ''}" data-segue-id="${escAttr(x.id)}" title="${escAttr(x.name)}">${escHtml(x.name)}</div>`).join('')
     : '<div class="ctx-item ctx-disabled">No other songs</div>';
-  const r = anchorItem.getBoundingClientRect();
-  const fitsRight = r.right + 220 < window.innerWidth;
-  placeMenu(sub, fitsRight ? r.right + 2 : r.left - 222, r.top);
+  placeSubmenu(sub, anchorItem);
 }
 
 /** Link `id` to flow straight into `nextId` (null = no segue). Saved on the
@@ -449,8 +532,8 @@ async function armGapless() {
       restPath: st?.rest ?? null,
       guitarPath: st?.guitar ?? null,
       guitarLevel: st ? st.level : null,
-      semitones: next.semitones || 0,
-      cents: next.cents ?? 0,
+      semitones: performKey(next).semitones,
+      cents: performKey(next).cents,
       speed: 1.0,
     });
   } catch (e) {
@@ -482,8 +565,8 @@ async function onSegued(trackId) {
   performDescriptor = s.descriptor;
   performSchedOpts = { entry: true, anchorOverrideSec: undefined, songDuration: track?.nativeDuration || track?.duration || undefined };
   performPlayer = players[trackId] || (players[trackId] = new TrackPlayer(trackId));
-  performPlayer.semitones = track?.semitones || 0;
-  performPlayer.cents = track?.cents ?? 0;
+  performPlayer.semitones = performKey(track).semitones;
+  performPlayer.cents = performKey(track).cents;
   performPlayer.volume = track?.volume !== undefined ? track.volume : 1.0;
   performPlayer._masterVolume = deps.getMasterVolume();
   performPlayer.adoptSegue(track?.nativeDuration || track?.duration || 0);
@@ -703,8 +786,8 @@ async function startPerform(entry = null) {
   deps.onBeforePerform(id);
 
   performPlayer = players[id] || (players[id] = new TrackPlayer(id));
-  performPlayer.semitones = track.semitones || 0;
-  performPlayer.cents = track.cents ?? 0;
+  performPlayer.semitones = performKey(track).semitones;
+  performPlayer.cents = performKey(track).cents;
   performPlayer.speed = 1.0;
   performPlayer.volume = track.volume !== undefined ? track.volume : 1.0;
   performPlayer._masterVolume = deps.getMasterVolume();
@@ -745,13 +828,8 @@ async function startPerform(entry = null) {
     const watch = () => {
       if (!performing) return;
       if (ctx.currentTime >= audioStartCtx) {
-        performPlayer.play(startFrom, effVol)
-          .then(() => armGapless())
-          .catch(e => {
-            console.error('[stagehand] Perform song playback failed:', e);
-            deps.notify('Could not start song playback: ' + (e?.message || e), 'error');
-          });
         startWatchRaf = null;
+        startSongAudio(startFrom, effVol);
         return;
       }
       startWatchRaf = requestAnimationFrame(watch);
@@ -764,6 +842,33 @@ async function startPerform(entry = null) {
     starting = false;
     deps.onPerformStopped();
   }
+}
+
+/** Start the song's audio at `fromSec`. A seek that lands while the start is
+ * still in flight is applied once it begins, so it is never dropped. */
+let audioStarting = false;
+let pendingSeekSec = null;
+function startSongAudio(fromSec, effVol) {
+  const player = performPlayer;
+  audioStarting = true;
+  pendingSeekSec = null;
+  player.play(fromSec, effVol)
+    .then(() => {
+      audioStarting = false;
+      if (!performing || performPlayer !== player) return;
+      if (pendingSeekSec != null) {
+        const sec = pendingSeekSec;
+        pendingSeekSec = null;
+        if (player.duration) player.seek(sec / player.duration).then(() => performSeek(sec)).catch(() => {});
+        return;
+      }
+      armGapless();
+    })
+    .catch(e => {
+      audioStarting = false;
+      console.error('[stagehand] Perform song playback failed:', e);
+      deps.notify('Could not start song playback: ' + (e?.message || e), 'error');
+    });
 }
 
 /** Rebuild and restart the click schedule from a new song position — used
@@ -790,6 +895,8 @@ function stopPerform({ keepPosition = false } = {}) {
   performing = false;
   starting = false;
   if (startWatchRaf) { cancelAnimationFrame(startWatchRaf); startWatchRaf = null; }
+  audioStarting = false;
+  pendingSeekSec = null;
   Metronome.stopClickSchedule();
   if (performPlayer) { performPlayer.stop(true).catch(() => {}); }
   performPlayer = null;
@@ -827,9 +934,19 @@ export function performToggle() {
 
 /** Bottom-player seek (seconds) while a Perform song is loaded. */
 export function performSeek(sec) {
-  // During the count-off the song hasn't started and audio/click are locked
-  // to the start time already captured — a seek then is ignored.
-  if (performing && !performPlayer?.isPlaying) return;
+  if (performing && !performPlayer?.isPlaying) {
+    // Song audio is starting right now: apply the seek as soon as it's running.
+    if (audioStarting) { pendingSeekSec = sec; return; }
+    // Still in the count-off (song audio hasn't begun): the user is overriding
+    // it. Drop the rest of the count-off and start the song right at the seek
+    // point; click + guide voice carry on from there (voice cues ride on the
+    // clicks themselves, so later count-ins still speak).
+    if (startWatchRaf) { cancelAnimationFrame(startWatchRaf); startWatchRaf = null; }
+    startAtSec = sec;
+    restartClickScheduleFrom(sec + posOffset);
+    startSongAudio(sec, performPlayer.volume * deps.getMasterVolume());
+    return;
+  }
   startAtSec = sec;
   // The player itself was already seeked by the caller; only the click
   // schedule needs rebuilding (see restartClickScheduleFrom).

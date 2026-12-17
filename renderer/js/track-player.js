@@ -9,20 +9,47 @@ const VOLUME_MULTIPLIER = 0.75;
 // separated. loadFile() consults it, so every caller (library play, Perform)
 // plays the stems with the song's saved guitar level without extra plumbing.
 export const DEFAULT_GUITAR_LEVEL = 0.3;
+const GUITAR_DEFAULT_KEY = 'stagehand_default_guitar_level';
 export const stemsInfo = new Map();
 
-export function registerStems(trackId, paths, level = DEFAULT_GUITAR_LEVEL) {
-  stemsInfo.set(trackId, { rest: paths.rest, guitar: paths.guitar, level });
+/** The guitar level a separated song starts at until its own level is set
+ * (Settings → Audio → Default guitar mix). 0–1, in 5% steps. */
+export function getDefaultGuitarLevel() {
+  const v = parseFloat(localStorage.getItem(GUITAR_DEFAULT_KEY));
+  return Number.isFinite(v) && v >= 0 && v <= 1 ? v : DEFAULT_GUITAR_LEVEL;
+}
+export function setDefaultGuitarLevel(level) {
+  const v = Math.max(0, Math.min(1, Math.round(level * 20) / 20));
+  localStorage.setItem(GUITAR_DEFAULT_KEY, String(v));
+  return v;
+}
+
+/** level null/undefined = follow the default guitar mix. */
+export function registerStems(trackId, paths, level) {
+  stemsInfo.set(trackId, { rest: paths.rest, guitar: paths.guitar, level: level ?? getDefaultGuitarLevel(), own: level != null });
 }
 export function unregisterStems(trackId) { stemsInfo.delete(trackId); }
 export function hasStems(trackId) { return stemsInfo.has(trackId); }
-export function getGuitarLevel(trackId) { return stemsInfo.get(trackId)?.level ?? DEFAULT_GUITAR_LEVEL; }
+export function getGuitarLevel(trackId) { return stemsInfo.get(trackId)?.level ?? getDefaultGuitarLevel(); }
+
+// ─── Loading state ───────────────────────────────────────────
+// Track ids whose audio is being decoded/started. The UI listens for the
+// 'stagehand-loading' window event to show a spinner on the play buttons.
+export const loadingTracks = new Set();
+function setLoading(trackId, on) {
+  const had = loadingTracks.has(trackId);
+  if (on) loadingTracks.add(trackId); else loadingTracks.delete(trackId);
+  if (had !== on && typeof window !== 'undefined' && window.dispatchEvent && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('stagehand-loading', { detail: { trackId, loading: on } }));
+  }
+}
 
 /** Set (and apply live) the guitar level for a separated track: 0 = removed, 1 = original mix. */
-export async function setGuitarLevel(trackId, level) {
+export async function setGuitarLevel(trackId, level, own = true) {
   const s = stemsInfo.get(trackId);
   if (!s) return;
   s.level = Math.max(0, Math.min(1, level));
+  s.own = own;
   await invoke('audio_set_guitar_level', { level: s.level }).catch(() => {});
 }
 
@@ -50,6 +77,12 @@ export class TrackPlayer {
   }
 
   async loadFile(filePath, cachedMeta = null) {
+    setLoading(this.trackId, true);
+    try { return await this._loadFile(filePath, cachedMeta); }
+    finally { setLoading(this.trackId, false); }
+  }
+
+  async _loadFile(filePath, cachedMeta) {
     // Separated track (guitar stem available): load the two stems instead and
     // mix them live in the engine. Falls back to the normal file if that fails
     // (e.g. the stem files were deleted).
@@ -140,6 +173,8 @@ export class TrackPlayer {
     if (!this._loaded) return;
     const offsetSecs = offset !== undefined ? offset : this.pauseOffset;
     const vol = effectiveVolume !== undefined ? effectiveVolume * VOLUME_MULTIPLIER : this._vol;
+    setLoading(this.trackId, true);
+    try {
     await invoke('audio_play', {
       offsetSecs,
       semitones:   this.semitones,
@@ -150,6 +185,7 @@ export class TrackPlayer {
       loopStart:   this.loopStart * this.duration,
       loopEnd:     this.loopEnd   * this.duration,
     });
+    } finally { setLoading(this.trackId, false); }
     this.isPlaying = true;
   }
 

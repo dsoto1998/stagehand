@@ -38,13 +38,15 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
+            // Log to <LocalAppData>/com.stagehand.rehearsal/logs/Stagehand.log in every
+            // build (release too) so field problems leave a trail. One rotated file, 2 MB.
+            app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(2_000_000)
+                    .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+                    .build(),
+            )?;
             // Ensure library + click-track directories exist for filesystem-backed storage
             if let Ok(data_dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(data_dir.join("library"));
@@ -92,6 +94,7 @@ pub fn run() {
             commands::audio_cache_invalidate,
             commands::open_url,
             commands::library_check_paths,
+            commands::log_js,
             commands::open_audio_files_dialog,
             commands::open_vst_dialog,
             commands::vst_scan,

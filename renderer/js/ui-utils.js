@@ -77,3 +77,83 @@ export function sortTracks(source, sortField, sortDir, allTracksForYearMap = sou
     }
   });
 }
+
+/**
+ * The key a song plays at in Perform. Perform keeps its own transpose per song
+ * (performSemitones / performCents); until one is set it starts from the
+ * song's Library key.
+ * @param {object} track
+ * @returns {{semitones: number, cents: number}}
+ */
+export function performKey(track) {
+  return {
+    semitones: track?.performSemitones ?? track?.semitones ?? 0,
+    cents: track?.performCents ?? track?.cents ?? 0,
+  };
+}
+
+/**
+ * Sort the Perform song list.
+ * - artist: artist A→Z (or Z→A), then that artist's albums oldest first
+ *   (by the album's release date), then album track order.
+ * - album: albums by release date (oldest first; desc = newest first), then track order.
+ * - name / bpm / duration / timeSig: plain sort, ties by name.
+ * Songs with no album/date sort after dated ones within an artist.
+ * @param {object[]} tracks
+ * @param {'name'|'artist'|'album'|'bpm'|'duration'|'timeSig'} field
+ * @param {'asc'|'desc'} dir
+ */
+export function sortPerformTracks(tracks, field, dir = 'asc') {
+  const d = dir === 'desc' ? -1 : 1;
+  const albumKey = t => `${(t.artist || '').trim().toLowerCase()}\u0000${(t.album || '').trim().toLowerCase()}`;
+  // An album's date = the earliest release date any of its tracks carries.
+  const albumDate = new Map();
+  for (const t of tracks) {
+    if (!t.releaseDate) continue;
+    const k = albumKey(t), cur = albumDate.get(k);
+    const v = String(t.releaseDate);
+    if (!cur || v < cur) albumDate.set(k, v);
+  }
+  const byName = (a, b) => (a.name || '').localeCompare(b.name || '');
+  const byAlbumThenTrack = (a, b, albumDir = 1) => {
+    const da = albumDate.get(albumKey(a)) || '', db = albumDate.get(albumKey(b)) || '';
+    if (da !== db) {
+      if (!da) return 1;   // undated albums last
+      if (!db) return -1;
+      return albumDir * da.localeCompare(db);
+    }
+    const c = (a.album || '').localeCompare(b.album || '');
+    if (c !== 0) return c;
+    const ta = a.trackNumber || 0, tb = b.trackNumber || 0;
+    if (ta !== tb) return (ta || 9999) - (tb || 9999);
+    return byName(a, b);
+  };
+  const bpmOf = t => t.clickTrack?.tempoBpm || t.bpm || 0;
+  return [...tracks].sort((a, b) => {
+    switch (field) {
+      case 'artist': {
+        const ea = !(a.artist || '').trim(), eb = !(b.artist || '').trim();
+        if (ea !== eb) return ea ? 1 : -1; // no artist last
+        const c = (a.artist || '').localeCompare(b.artist || '', undefined, { sensitivity: 'base' });
+        return c !== 0 ? d * c : byAlbumThenTrack(a, b);
+      }
+      case 'album':    return byAlbumThenTrack(a, b, d);
+      case 'bpm':      return d * (bpmOf(a) - bpmOf(b)) || byName(a, b);
+      case 'duration': return d * ((a.duration || 0) - (b.duration || 0)) || byName(a, b);
+      case 'timeSig':  return d * (a.timeSig || '').localeCompare(b.timeSig || '', undefined, { numeric: true }) || byName(a, b);
+      default:         return d * byName(a, b);
+    }
+  });
+}
+
+const SUBDIV_BADGE = { 2: ['♪', 'Eighth'], 3: ['♪³', 'Triplet'], 4: ['♬', 'Sixteenth'] };
+/**
+ * Small badge for a song row whose Perform click subdivision differs from the
+ * default (quarter). Empty string when it's the default.
+ * @param {object} track
+ * @returns {string} HTML
+ */
+export function subdivBadge(track) {
+  const b = SUBDIV_BADGE[track?.performSubdiv];
+  return b ? `<span class="row-subdiv-badge" title="Click subdivision: ${b[1]}" aria-label="Click subdivision: ${b[1]}">${b[0]}</span>` : '';
+}

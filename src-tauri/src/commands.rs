@@ -1013,3 +1013,15 @@ pub async fn audio_set_guitar_level(
     state.0.lock().set_guitar_level(level);
     Ok(())
 }
+
+/// Webview errors (uncaught exceptions, rejected promises, console.error) go to
+/// the app log file, so the release build's JS problems are visible after the fact.
+#[tauri::command]
+pub fn log_js(level: String, message: String) {
+    let msg: String = message.chars().take(4000).collect();
+    match level.as_str() {
+        "error" => log::error!(target: "webview", "{msg}"),
+        "warn" => log::warn!(target: "webview", "{msg}"),
+        _ => log::info!(target: "webview", "{msg}"),
+    }
+}
