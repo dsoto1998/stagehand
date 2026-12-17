@@ -7,6 +7,7 @@ const svg = (inner) =>
 
 export const ICONS = {
   play:    svg('<polygon points="7 3 21 12 7 21 7 3"/>'),
+  guitar:  svg('<path d="M20.3 3.7l-3 3"/><path d="M14.5 9.5l-2-2L6.6 13.4a4.5 4.5 0 1 0 4 4z"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor" stroke="none"/>'),
   pause:   svg('<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'),
   stop:    svg('<rect x="4" y="4" width="16" height="16"/>'),
   chord:   svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="11" cy="15" r="2"/><path d="M13 15V9"/>'),

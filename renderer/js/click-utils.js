@@ -175,14 +175,22 @@ export function applyTempoChangeCountOffs(clicks, beats, segments, numerator, op
  *   countOffCount: number,        // number of count-off clicks
  *   firstClickSongTime: number,   // song-timeline seconds of the earliest click (may be < 0)
  *   songStartDelay: number,       // seconds from first click until song audio must start
+ *   beatOne: number,              // song seconds of beat one (the resolved anchor)
+ *   segueBeatOne: number|null,    // with opts.segueNumerator: where the next song's beat one lands
  *   clicks: {songT:number, accent:boolean, countOff:boolean}[]  // chronological
  * }}
+ * @param opts.segueNumerator  this song segues into another whose opening bar has
+ *   this many beats: the last two bars become its count-in
+ * @param opts.segueBeatOne  exact time (s, this song's timeline) of the next song's
+ *   beat one when known (gapless queue: this song's length + next song's anchor)
+ * @param opts.songDuration  recording length (s); a final click at the very end
+ *   becomes the next song's beat one instead of a click
  */
 export function buildClickSchedule(descriptor, opts = {}) {
   const countOffBars = opts.countOffBars ?? 2;
   const beats = descriptor.beats || [];
   if (beats.length < 2) {
-    return { interval0: 0.5, countOffCount: 0, firstClickSongTime: 0, songStartDelay: 0, clicks: [] };
+    return { interval0: 0.5, countOffCount: 0, firstClickSongTime: 0, songStartDelay: 0, beatOne: 0, segueBeatOne: null, clicks: [] };
   }
   const baseNumerator = descriptor.numerator || deriveNumerator(beats.map(b => b.pos));
   const meters = normalizeMeters(descriptor.meters);
@@ -271,14 +279,72 @@ export function buildClickSchedule(descriptor, opts = {}) {
     : withCountOffs;
   const firstT = silentBefore ? Math.max(0, firstClickSongTime) : firstClickSongTime;
 
-  const meterFor = meters ? t => meterAt(meters, t, baseNumerator) : null;
+  // Segue: the song flows straight into another one. Its last two bars become
+  // the next song's count-in (in the next song's meter), and the next song's
+  // beat one lands one beat after this song's last click.
+  const segueN = Math.round(opts.segueNumerator) || 0;
+  let segueBeatOne = null;
+  if (segueN > 0 && audible.length >= 3) {
+    const last = audible[audible.length - 1].songT;
+    const beat = last - audible[audible.length - 2].songT;
+    // A last click sitting at the very end of the recording is where the next
+    // song's beat one belongs (the music has stopped) — it isn't clicked here.
+    const dur = opts.songDuration;
+    if (Number.isFinite(opts.segueBeatOne)) {
+      // Exact spot is known (gapless playback): nothing clicks from half a
+      // beat before it on — that's the next song's beat one.
+      while (audible.length > 2 && audible[audible.length - 1].songT >= opts.segueBeatOne - beat / 2) audible.pop();
+      segueBeatOne = opts.segueBeatOne;
+    } else if (Number.isFinite(dur) && dur > 0 && last >= dur - beat / 2) {
+      audible.pop();
+      segueBeatOne = last;
+    } else {
+      segueBeatOne = last + beat;
+    }
+    const L = audible.length;
+    const from = Math.max(0, L - 2 * segueN);
+    for (let q = from; q < L; q++) {
+      audible[q] = { ...audible[q], countOff: true, accent: (L - q) % segueN === 0 };
+    }
+  }
+
+  const lastT = audible.length ? audible[audible.length - 1].songT : 0;
+  const baseMeterFor = meters ? t => meterAt(meters, t, baseNumerator) : null;
+  const meterFor = segueN > 0
+    ? t => (t > lastT ? segueN : (baseMeterFor ? baseMeterFor(t) : numerator))
+    : baseMeterFor;
   return {
     interval0,
     countOffCount,
     firstClickSongTime: firstT,
     songStartDelay: silentBefore ? Math.max(0, -firstT) : countOffCount * interval0,
+    beatOne: beat1,
+    segueBeatOne,
     clicks: applyCountVoice(audible, numerator, 7, meterFor),
   };
+}
+
+/**
+ * Click schedule for a song entered from a segue: no count-off of its own
+ * (the previous song counted it in), clicks start on its beat one.
+ * `beatOne` (song seconds) is where that first click sits.
+ */
+export function buildSegueEntrySchedule(descriptor, opts = {}) {
+  const s = buildClickSchedule(descriptor, { ...opts, countOffBars: 0 });
+  const clicks = s.clicks
+    .filter(c => c.songT >= s.beatOne - 1e-3)
+    .map((c, i) => (i === 0 ? { ...c, countOff: false, voice: undefined } : c));
+  return { ...s, countOffCount: 0, firstClickSongTime: s.beatOne, songStartDelay: 0, clicks };
+}
+
+/** Beats per bar a song opens in (meter at its beat one) — for a segue count-in. */
+export function openingNumerator(descriptor, opts = {}) {
+  const beats = descriptor.beats || [];
+  const base = descriptor.numerator || deriveNumerator(beats.map(b => b.pos));
+  const meters = normalizeMeters(descriptor.meters);
+  if (!meters) return base;
+  const s = buildClickSchedule(descriptor, opts);
+  return meterAt(meters, s.beatOne, base);
 }
 
 /**

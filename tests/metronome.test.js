@@ -316,3 +316,73 @@ describe('Metronome.setSubdivision', () => {
     Metronome.stop();
   });
 });
+
+// ─── Guide voice level / live click replacement ──────────────────────────────
+
+describe('guide voice level', () => {
+  it('is independent of the click volume slider', async () => {
+    const engine = await import('../renderer/js/audio-engine.js');
+    const ctx = engine.getCtx();
+    const gains = [];
+    const realCreateGain = ctx.createGain;
+    ctx.createGain = () => { const g = realCreateGain(); gains.push(g); return g; };
+    ctx.currentTime = 0;
+
+    const run = (clickVolume) => {
+      gains.length = 0;
+      Metronome.setVolume(clickVolume);
+      Metronome.setVoiceBuffers({ 1: {} });
+      Metronome.setVoiceVolume(1);
+      Metronome.startClickSchedule([{ songT: 0.01, accent: true, voice: 1 }], { anchorCtxTime: 0, anchorSongTime: 0 });
+      const voiceGain = gains[gains.length - 1].gain.value; // voice is scheduled after the click
+      Metronome.stopClickSchedule();
+      return voiceGain;
+    };
+    const quiet = run(0.1);
+    const loud = run(1.0);
+    ctx.createGain = realCreateGain;
+    expect(quiet).toBeGreaterThan(0);
+    expect(quiet).toBe(loud);
+  });
+
+  it('follows its own level', () => {
+    Metronome.setVoiceVolume(0.5);
+    expect(Metronome.getVoiceVolume()).toBe(0.5);
+    Metronome.setVoiceVolume(-3);
+    expect(Metronome.getVoiceVolume()).toBe(0);
+  });
+});
+
+describe('Metronome.replaceClickSchedule', () => {
+  it('swaps in a new click list mid-run without re-firing clicks already handed to Web Audio', async () => {
+    vi.useFakeTimers();
+    const engine = await import('../renderer/js/audio-engine.js');
+    const ctx = engine.getCtx();
+    const startSpy = engine.getMaster().start; // oscillators copy the shared start mock
+    ctx.currentTime = 0;
+    startSpy.mockClear();
+
+    const beats = [0.05, 1, 2, 3].map(t => ({ songT: t, accent: false }));
+    Metronome.startClickSchedule(beats, { anchorCtxTime: 0, anchorSongTime: 0 });
+    expect(startSpy).toHaveBeenCalledTimes(1);          // only the 0.05 click is inside the lookahead
+
+    // user switches to eighths just after that click; the list now has the extra clicks
+    ctx.currentTime = 0.5;
+    const eighths = [0.05, 0.525, 1, 1.5, 2, 2.5, 3].map(t => ({ songT: t, accent: false }));
+    Metronome.replaceClickSchedule(eighths);
+
+    ctx.currentTime = 1.0;
+    vi.advanceTimersByTime(60);
+    ctx.currentTime = 1.45;
+    vi.advanceTimersByTime(60);
+
+    // 0.05 (already played), then 0.525 is before the cutoff -> not fired; 1, 1.5 fire once each
+    expect(startSpy).toHaveBeenCalledTimes(1 + 2);
+    Metronome.stopClickSchedule();
+    vi.useRealTimers();
+  });
+
+  it('does nothing when no click schedule is running', () => {
+    expect(() => Metronome.replaceClickSchedule([{ songT: 1, accent: false }])).not.toThrow();
+  });
+});

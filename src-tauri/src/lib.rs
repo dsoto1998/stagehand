@@ -2,10 +2,12 @@ pub mod audio;
 pub mod click_track;
 pub mod commands;
 pub mod live_input;
+pub mod stems;
 pub mod vst_host;
 
-use commands::{EngineState, LiveInputState, ClickTrackState};
+use commands::{EngineState, LiveInputState, ClickTrackState, StemsState};
 use click_track::ClickJobQueue;
+use stems::StemJobQueue;
 use audio::AudioEngine;
 use live_input::LiveInputEngine;
 use std::sync::Arc;
@@ -54,6 +56,7 @@ pub fn run() {
             app.manage(EngineState(Mutex::new(engine)));
             app.manage(LiveInputState(Arc::new(Mutex::new(LiveInputEngine::new(vst_chain)))));
             app.manage(ClickTrackState(ClickJobQueue::new(app.handle().clone())));
+            app.manage(StemsState(StemJobQueue::new(app.handle().clone())));
 
             for code in [
                 Code::MediaPlayPause,
@@ -115,6 +118,14 @@ pub fn run() {
             commands::clicktrack_status,
             commands::clicktrack_cancel,
             commands::clicktrack_get,
+            commands::stems_enqueue,
+            commands::stems_status,
+            commands::stems_cancel,
+            commands::stems_delete,
+            commands::stems_list,
+            commands::audio_load_stems,
+            commands::audio_queue_next,
+            commands::audio_set_guitar_level,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -4,6 +4,28 @@ import * as LibraryManager from './library-manager.js';
 
 const VOLUME_MULTIPLIER = 0.75;
 
+// ─── Separated-guitar stems registry ─────────────────────────
+// trackId -> { rest, guitar, level } for tracks whose guitar stem has been
+// separated. loadFile() consults it, so every caller (library play, Perform)
+// plays the stems with the song's saved guitar level without extra plumbing.
+export const DEFAULT_GUITAR_LEVEL = 0.3;
+export const stemsInfo = new Map();
+
+export function registerStems(trackId, paths, level = DEFAULT_GUITAR_LEVEL) {
+  stemsInfo.set(trackId, { rest: paths.rest, guitar: paths.guitar, level });
+}
+export function unregisterStems(trackId) { stemsInfo.delete(trackId); }
+export function hasStems(trackId) { return stemsInfo.has(trackId); }
+export function getGuitarLevel(trackId) { return stemsInfo.get(trackId)?.level ?? DEFAULT_GUITAR_LEVEL; }
+
+/** Set (and apply live) the guitar level for a separated track: 0 = removed, 1 = original mix. */
+export async function setGuitarLevel(trackId, level) {
+  const s = stemsInfo.get(trackId);
+  if (!s) return;
+  s.level = Math.max(0, Math.min(1, level));
+  await invoke('audio_set_guitar_level', { level: s.level }).catch(() => {});
+}
+
 export class TrackPlayer {
   constructor(trackId) {
     this.trackId  = trackId;
@@ -28,6 +50,24 @@ export class TrackPlayer {
   }
 
   async loadFile(filePath, cachedMeta = null) {
+    // Separated track (guitar stem available): load the two stems instead and
+    // mix them live in the engine. Falls back to the normal file if that fails
+    // (e.g. the stem files were deleted).
+    const stems = stemsInfo.get(this.trackId);
+    if (stems) {
+      try {
+        const r = await invoke('audio_load_stems', { restPath: stems.rest, guitarPath: stems.guitar });
+        await invoke('audio_set_guitar_level', { level: stems.level });
+        this.duration = r.duration;
+        this.peaks    = r.peaks?.length ? r.peaks : null;
+        this._loaded  = true;
+        this._stems   = true;
+        return r;
+      } catch (e) {
+        console.warn('[stagehand] stems load failed, using original file:', e);
+      }
+    }
+    this._stems = false;
     const invokeArgs = {
       trackId:          this.trackId,
       cachedPeaks:      cachedMeta?.peaks         ?? null,
@@ -127,6 +167,16 @@ export class TrackPlayer {
     await invoke('audio_resume');
     this.isPlaying = true;
     this._paused = false;
+  }
+
+  /** The engine switched to this song gaplessly (Perform segue): it is already
+   * loaded and playing from 0 — mirror that without any IPC. */
+  adoptSegue(duration) {
+    this.duration = duration;
+    this._loaded = true;
+    this._paused = false;
+    this.pauseOffset = 0;
+    this.isPlaying = true;
   }
 
   async stop(resetOffset = true) {

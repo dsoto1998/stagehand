@@ -166,11 +166,51 @@ fn worker_main(
     }
 }
 
+/// Engines the built-in sidecar writes. Any other `engine` value in an existing
+/// descriptor (e.g. "dsp-tempomap", hand-tuned tempo maps made with Claude Code)
+/// is treated as authoritative and is never overwritten by an automatic run.
+const AUTO_ENGINES: [&str; 2] = ["beat-this-dbn", "beatnet-dbn"];
+
+fn is_protected_engine(engine: Option<&str>) -> bool {
+    match engine {
+        Some(e) => !AUTO_ENGINES.contains(&e),
+        None => false, // unknown/legacy descriptor: safe to regenerate
+    }
+}
+
 fn process_job(
     app: &AppHandle,
     statuses: &Arc<Mutex<VecDeque<JobStatus>>>,
     job: &Job,
 ) -> Result<(), String> {
+    // Claude-made tempo maps win over the auto detector: keep them, skip analysis.
+    let existing_path = clicktracks_dir(app)?.join(format!("{}.json", job.track_id));
+    if let Ok(text) = std::fs::read_to_string(&existing_path) {
+        if let Ok(existing) = serde_json::from_str::<serde_json::Value>(&text) {
+            let engine = existing.get("engine").and_then(|v| v.as_str());
+            if is_protected_engine(engine) {
+                log::info!("[stagehand] clicktrack {}: keeping existing '{}' tempo map", job.track_id, engine.unwrap_or(""));
+                {
+                    let mut s = statuses.lock().unwrap();
+                    if let Some(j) = s.iter_mut().find(|j| j.track_id == job.track_id) {
+                        j.state = JobState::Done;
+                        j.message = None;
+                    }
+                }
+                let _ = app.emit("clicktrack_done", json!({
+                    "track_id": job.track_id,
+                    "stage": "done",
+                    "numerator": existing.get("numerator").and_then(|v| v.as_u64()).unwrap_or(4),
+                    "tempo_bpm": existing.get("tempoBpm").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    "path": existing_path.to_string_lossy(),
+                    "engine": engine,
+                    "kept_existing": true,
+                }));
+                return Ok(());
+            }
+        }
+    }
+
     set_state(app, statuses, &job.track_id, JobState::Decoding, None);
 
     let bytes = std::fs::read(&job.src_path).map_err(|e| format!("read source: {e}"))?;
@@ -207,6 +247,8 @@ fn process_job(
             "numerator": numerator,
             "tempo_bpm": tempo_bpm,
             "path": out_json.to_string_lossy(),
+            "engine": descriptor.get("engine").and_then(|v| v.as_str()),
+            "kept_existing": false,
         }),
     );
     Ok(())
@@ -363,4 +405,17 @@ fn run_sidecar(
 
     let text = std::fs::read_to_string(output_json).map_err(|e| format!("read descriptor: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("parse descriptor: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_made_maps_are_protected_from_auto_runs() {
+        assert!(is_protected_engine(Some("dsp-tempomap")));
+        assert!(!is_protected_engine(Some("beat-this-dbn")));
+        assert!(!is_protected_engine(Some("beatnet-dbn")));
+        assert!(!is_protected_engine(None));
+    }
 }

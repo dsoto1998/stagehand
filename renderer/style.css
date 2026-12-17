@@ -405,8 +405,8 @@
     transition: transform 0.1s;
   }
   input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.3); }
-  #mp-vol::-webkit-slider-thumb, #mm-vol::-webkit-slider-thumb, #mp-speed::-webkit-slider-thumb { width: 8px; height: 8px; }
-  #mp-vol::-moz-range-thumb, #mm-vol::-moz-range-thumb, #mp-speed::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
+  #mp-vol::-webkit-slider-thumb, #mm-vol::-webkit-slider-thumb, #mm-voice-vol::-webkit-slider-thumb, #mp-speed::-webkit-slider-thumb { width: 8px; height: 8px; }
+  #mp-vol::-moz-range-thumb, #mm-vol::-moz-range-thumb, #mm-voice-vol::-moz-range-thumb, #mp-speed::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
   #mp-speed {
     background: linear-gradient(
       to right,
@@ -1052,6 +1052,22 @@
     box-shadow: 0 4px 16px rgba(0,0,0,0.5);
   }
   #ctx-menu.show { display: block; }
+  #perform-ctx-menu,
+  #perform-segue-submenu {
+    position: fixed;
+    display: none;
+    z-index: 300;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-bright);
+    border-radius: 6px;
+    min-width: 150px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+  }
+  #perform-segue-submenu { z-index: 301; max-height: 60vh; overflow-y: auto; max-width: 320px; }
+  #perform-ctx-menu.show,
+  #perform-segue-submenu.show { display: block; }
+  #perform-segue-submenu .ctx-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #perform-segue-submenu .ctx-item.current { color: var(--accent); }
   .ctx-item {
     padding: 8px 14px;
     font-size: 14px;
@@ -1252,7 +1268,7 @@
   .mp-xpose-row { position: relative; }
   .mp-xpose-row #mp-xpose-reset { position: absolute; right: 0; }
 .mp-row-center input[type=range] { width: 130px; flex: none; }
-  #mp-vol, #mm-vol { width: 130px; flex: none; }
+  #mp-vol, #mm-vol, #mm-voice-vol { width: 130px; flex: none; }
 
   .mp-vol-icon {
     flex-shrink: 0;
@@ -3875,6 +3891,12 @@
 
 
 
+.perform-row .row-segue {
+  font-family: 'JetBrains Mono', monospace; font-size: 9px;
+  color: var(--accent-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
 .perform-transport {
   border-top: 0.5px solid var(--border);
   padding: 12px 16px;
@@ -3962,4 +3984,26 @@
   opacity: 0.45;
   cursor: default;
   pointer-events: none;
+}
+
+/* Guitar level (separated stems) — mirrors the speed slider */
+.mp-guitar-group { width: 100%; margin-bottom: 8px; position: relative; }
+.mp-guitar-group .mp-row { margin-bottom: 0; }
+#mp-guitar {
+  background: linear-gradient(to right, var(--cyan) 0%, var(--cyan) var(--range-val, 0%), var(--border) var(--range-val, 0%), var(--border) 100%);
+}
+#mp-guitar::-webkit-slider-thumb { width: 8px; height: 8px; }
+#mp-guitar::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
+.mp-guitar-val { font-size: 12px; color: var(--text-dim); min-width: 30px; text-align: right; flex-shrink: 0; transition: color 0.15s; }
+.mp-guitar-val.guitar-active { color: var(--cyan); }
+
+/* Guitar-stem-separated badge next to a song name */
+.row-stems-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 6px;
+  font-size: 13px;
+  color: var(--cyan);
+  opacity: 0.85;
 }

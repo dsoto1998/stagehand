@@ -3,7 +3,7 @@ use tauri::{Emitter, State};
 use parking_lot::Mutex;
 use serde::Serialize;
 use cpal::traits::{DeviceTrait, HostTrait};
-use crate::audio::{AudioEngine, LoadResult, PrefetchEntry, decode_to_samples, compute_peaks};
+use crate::audio::{AudioEngine, LoadResult, PrefetchEntry, QueuedTrack, decode_to_samples, compute_peaks};
 use crate::vst_host::{VstHost, VstPluginInfo, VstChainEntry};
 use crate::live_input::{LiveInputEngine, LiveInputConfig, LiveInputStatus, InputDeviceInfo, enumerate_input_devices};
 use crate::click_track::{ClickJobQueue, JobStatus};
@@ -13,6 +13,7 @@ pub struct EngineState(pub Mutex<AudioEngine>);
 pub struct LiveInputState(pub Arc<Mutex<LiveInputEngine>>);
 
 pub struct ClickTrackState(pub ClickJobQueue);
+pub struct StemsState(pub crate::stems::StemJobQueue);
 
 // ─── Library ─────────────────────────────────────────────────────────────────
 
@@ -837,4 +838,178 @@ pub async fn clicktrack_get(
         .join(format!("{track_id}.json"));
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+// ─── Guitar stems ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn stems_enqueue(
+    state: State<'_, StemsState>,
+    track_id: String,
+    path: String,
+) -> Result<(), String> {
+    state.0.enqueue(track_id, path)
+}
+
+#[tauri::command]
+pub async fn stems_status(
+    state: State<'_, StemsState>,
+) -> Result<Vec<crate::stems::StemJobStatus>, String> {
+    Ok(state.0.status())
+}
+
+#[tauri::command]
+pub async fn stems_cancel(state: State<'_, StemsState>, track_id: String) -> Result<(), String> {
+    state.0.cancel(track_id);
+    Ok(())
+}
+
+/// Stem sets already on disk (finished `<id>/{rest,guitar}.flac`), so the app can adopt
+/// ones made outside the queue (e.g. a batch run) the next time it starts.
+#[tauri::command]
+pub async fn stems_list(app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    let root = crate::stems::stems_root(&app)?;
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(out) };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.ends_with(".tmp") || name.ends_with(".old") { continue; }
+        let (rest, guitar) = (e.path().join("rest.flac"), e.path().join("guitar.flac"));
+        if rest.exists() && guitar.exists() {
+            out.push(serde_json::json!({
+                "track_id": name,
+                "rest": rest.to_string_lossy(),
+                "guitar": guitar.to_string_lossy(),
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Delete a track's separated stems from disk (track removed or stems discarded).
+#[tauri::command]
+pub async fn stems_delete(app: tauri::AppHandle, track_id: String) -> Result<(), String> {
+    // Track ids are "trk_<digits>_<alnum>"; refuse anything that could escape the stems dir.
+    if track_id.is_empty() || !track_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("invalid track id".into());
+    }
+    let dir = crate::stems::stems_root(&app)?.join(&track_id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// "<path>:<size>:<mtime>" - changes when a stem file is replaced (re-separation).
+fn file_stamp(path: &str) -> String {
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{path}:{size}:{mtime}")
+}
+
+/// Load a separated track: `rest` plays as the main source, `guitar` is mixed in
+/// at the level set by `audio_set_guitar_level`. The most recent track's decode is
+/// kept, so reloading it (replay, Perform pause/resume) skips both FLAC decodes.
+#[tauri::command]
+pub async fn audio_load_stems(
+    state: State<'_, EngineState>,
+    rest_path: String,
+    guitar_path: String,
+) -> Result<LoadResult, String> {
+    let key = format!("{}|{}", file_stamp(&rest_path), file_stamp(&guitar_path));
+    if let Some(result) = state.0.lock().apply_stems_if_cached(&key) {
+        return Ok(result);
+    }
+    let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        AudioEngine::prepare_stems(
+            crate::audio::decode_file_audio(&rest_path)?,
+            crate::audio::decode_file_audio(&guitar_path)?,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let engine = state.0.lock();
+    engine.memo_stems(key, &prepared);
+    Ok(engine.apply_stems(prepared))
+}
+
+/// Gapless segue: decode the next song (stems when given, else the prefetch cache
+/// or the file) and append it behind the playing one so it starts on the next
+/// sample. `track_id: None` just drops a queued song. Returns the playing song's
+/// exact length in seconds (where the next song begins on its timeline).
+#[tauri::command]
+pub async fn audio_queue_next(
+    state: State<'_, EngineState>,
+    track_id: Option<String>,
+    path: Option<String>,
+    rest_path: Option<String>,
+    guitar_path: Option<String>,
+    guitar_level: Option<f32>,
+    semitones: Option<i32>,
+    cents: Option<f64>,
+    speed: Option<f64>,
+) -> Result<f64, String> {
+    let Some(track_id) = track_id else {
+        let engine = state.0.lock();
+        engine.cancel_queued();
+        return Ok(engine.current_track_seconds());
+    };
+    let cached = state.0.lock().prefetch.lock().get(&track_id);
+    let next = if let (Some(rp), Some(gp)) = (rest_path, guitar_path) {
+        let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            AudioEngine::prepare_stems(
+                crate::audio::decode_file_audio(&rp)?,
+                crate::audio::decode_file_audio(&gp)?,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        QueuedTrack {
+            track_id,
+            audio: prepared.rest,
+            guitar: Some(prepared.guitar),
+            raw: Arc::from(Vec::<u8>::new()),
+            duration: prepared.duration,
+            guitar_level,
+        }
+    } else if let Some(entry) = cached {
+        QueuedTrack {
+            track_id,
+            audio: Arc::clone(&entry.audio),
+            guitar: None,
+            raw: Arc::clone(&entry.raw_bytes),
+            duration: entry.duration,
+            guitar_level: None,
+        }
+    } else {
+        let p = path.ok_or("no path for next song")?;
+        let audio = tokio::task::spawn_blocking(move || crate::audio::decode_file_audio(&p))
+            .await
+            .map_err(|e| e.to_string())??;
+        let ch = audio.channels.max(1) as usize;
+        let duration = (audio.samples.len() / ch) as f64 / audio.sample_rate.max(1) as f64;
+        QueuedTrack {
+            track_id,
+            audio: Arc::new(audio),
+            guitar: None,
+            raw: Arc::from(Vec::<u8>::new()),
+            duration,
+            guitar_level: None,
+        }
+    };
+    state.0.lock().queue_next(next, semitones.unwrap_or(0), cents.unwrap_or(0.0), speed.unwrap_or(1.0))
+}
+
+/// Live guitar level for a separated track: 0.0 = guitar removed, 1.0 = original mix.
+#[tauri::command]
+pub async fn audio_set_guitar_level(
+    state: State<'_, EngineState>,
+    level: f32,
+) -> Result<(), String> {
+    state.0.lock().set_guitar_level(level);
+    Ok(())
 }

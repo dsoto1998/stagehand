@@ -300,9 +300,16 @@
             </div>
             <div class="mm-vol-group">
               <div class="mp-row mp-row-center">
-                <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
+                <span class="mp-vol-icon" title="Click volume"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
                 <input type="range" id="mm-vol" min="0" max="100" value="80" title="Metronome volume" aria-label="Metronome volume">
                 <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
+              </div>
+            </div>
+            <div class="mm-vol-group mm-voice-vol-group">
+              <div class="mp-row mp-row-center">
+                <span class="mp-vol-icon" title="Guide voice volume (independent of the click)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg></span>
+                <input type="range" id="mm-voice-vol" min="0" max="200" value="100" title="Guide voice volume - independent of the click (double-click to reset)" aria-label="Guide voice volume">
+                <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></span>
               </div>
             </div>
           </div>
@@ -580,6 +587,13 @@
           <span id="mp-speed-val" class="mp-speed-val">100%</span>
         </div>
       </div>
+      <div class="mp-guitar-group hidden" id="mp-guitar-group">
+        <div class="mp-row mp-row-center">
+          <span class="mp-vol-icon" title="Guitar level (separated stems)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.3 3.7l-3 3"/><path d="M14.5 9.5l-2-2L6.6 13.4a4.5 4.5 0 1 0 4 4z"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor" stroke="none"/></svg></span>
+          <input type="range" id="mp-guitar" min="0" max="100" value="30" step="1" title="Guitar level. Double-click to reset to 30%" aria-label="Guitar level">
+          <span id="mp-guitar-val" class="mp-guitar-val">30%</span>
+        </div>
+      </div>
       <div class="mp-row mp-xpose-row">
         <button class="xpose-btn" id="mp-xpose-dec" aria-label="Transpose down" title="Transpose down (Shift: −1¢, Ctrl+Shift: −10¢)">−</button>
         <span id="mp-semitones-val" class="xpose-val" title="Click to fine-tune">0st</span>
@@ -772,6 +786,7 @@
   <div class="ctx-item" data-action="play">Play</div>
   <div class="ctx-item" data-action="info">Info</div>
   <div class="ctx-item" data-action="create-click-track">Create Click Track</div>
+  <div class="ctx-item" data-action="separate-stems">Separate Guitar Stem</div>
   <div class="ctx-item" data-action="rename">Rename</div>
   <div class="ctx-item ctx-danger ctx-hidden" data-action="remove-from-playlist">Remove from Playlist</div>
   <div class="ctx-item ctx-warn ctx-hidden" data-action="relocate">⚠ Relocate file…</div>
@@ -787,6 +802,15 @@
 </div>
 
 <div id="pl-submenu"></div>
+
+<div id="perform-ctx-menu">
+  <div class="ctx-item" data-perform-action="play">Play</div>
+  <div class="ctx-separator"></div>
+  <div class="ctx-item" data-perform-action="segue">Segue into ▶</div>
+  <div class="ctx-item ctx-hidden" data-perform-action="unsegue">Remove Segue</div>
+</div>
+
+<div id="perform-segue-submenu"></div>
 
 <div id="album-ctx-menu">
   <div class="ctx-item" data-album-action="info">Edit Info</div>

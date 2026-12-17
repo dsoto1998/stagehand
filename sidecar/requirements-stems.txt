@@ -1,0 +1,7 @@
+# Guitar-stem sidecar (stems.py). Separate venv from the beat-detect one:
+#   py -3.10 -m venv sidecar/.venv-stems
+#   sidecar/.venv-stems/Scripts/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124   # GPU build (RTX); use /whl/cpu for CPU only
+#   sidecar/.venv-stems/Scripts/pip install -r sidecar/requirements-stems.txt
+# Dev run: set STAGEHAND_STEMS=python:F:\Claude\stagehand\sidecar\.venv-stems\Scripts\python.exe
+demucs==4.0.1
+soundfile
