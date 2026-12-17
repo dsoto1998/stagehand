@@ -54,3 +54,31 @@ export async function writeAudioFile(trackId, ext, arrayBuffer) {
   await writeFile(path, arrayBuffer);
   return path;
 }
+
+// ─── Webview error log ───────────────────────────────────────
+// Uncaught errors, rejected promises and console.error/warn are copied to the
+// app's log file (Rust `log_js`), so problems in the release build leave a
+// trail. Repeats of the same message are sent at most once a minute.
+(function forwardWebviewErrors() {
+  if (!window.__TAURI__?.core || window.__stagehandLogHooked) return;
+  window.__stagehandLogHooked = true;
+  const lastSent = new Map();
+  const send = (level, parts) => {
+    let msg;
+    try {
+      msg = parts.map(p => p instanceof Error ? `${p.name}: ${p.message}\n${p.stack || ''}`
+        : typeof p === 'string' ? p : JSON.stringify(p)).join(' ');
+    } catch { msg = String(parts[0]); }
+    const now = Date.now();
+    if (now - (lastSent.get(msg) || 0) < 60_000) return;
+    lastSent.set(msg, now);
+    if (lastSent.size > 200) lastSent.clear();
+    window.__TAURI__.core.invoke('log_js', { level, message: msg }).catch(() => {});
+  };
+  for (const level of ['error', 'warn']) {
+    const orig = console[level].bind(console);
+    console[level] = (...args) => { orig(...args); send(level, args); };
+  }
+  window.addEventListener('error', e => send('error', [e.error || `${e.message} @ ${e.filename}:${e.lineno}`]));
+  window.addEventListener('unhandledrejection', e => send('error', ['Unhandled rejection:', e.reason]));
+})();

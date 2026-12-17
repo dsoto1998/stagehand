@@ -127,7 +127,7 @@
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 280px;
+    width: 340px;
     max-height: calc(100vh - 80px);
     overflow-y: auto;
     background: var(--bg-card);
@@ -1003,7 +1003,7 @@
 
   .xpose-btn {
     background: none;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-bright);
     color: var(--text-dim);
     min-width: 24px;
     min-height: 28px;
@@ -1041,47 +1041,56 @@
   }
 
   /* ── CONTEXT MENU ────────────────────────────────────── */
-  #ctx-menu {
+  /* One look for every right-click menu (see js/menus.js for behaviour). */
+  .ctx-menu {
     position: fixed;
     display: none;
-    z-index: 300;
-    background: var(--bg-panel);
+    z-index: 1000;
+    min-width: 190px;
+    max-width: 320px;
+    padding: 4px;
+    background: var(--bg-card);
     border: 1px solid var(--border-bright);
-    border-radius: 6px;
-    min-width: 130px;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.55), 0 2px 6px rgba(0,0,0,0.35);
+    user-select: none;
   }
-  #ctx-menu.show { display: block; }
-  #perform-ctx-menu,
-  #perform-segue-submenu {
-    position: fixed;
-    display: none;
-    z-index: 300;
-    background: var(--bg-panel);
-    border: 1px solid var(--border-bright);
-    border-radius: 6px;
-    min-width: 150px;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+  .ctx-menu.show { display: block; animation: ctx-in 0.12s ease-out; }
+  .ctx-menu.ctx-submenu { z-index: 1001; max-height: 60vh; overflow-y: auto; }
+  @keyframes ctx-in {
+    from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+    to   { opacity: 1; transform: none; }
   }
-  #perform-segue-submenu { z-index: 301; max-height: 60vh; overflow-y: auto; max-width: 320px; }
-  #perform-ctx-menu.show,
-  #perform-segue-submenu.show { display: block; }
-  #perform-segue-submenu .ctx-item { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #perform-segue-submenu .ctx-item.current { color: var(--accent); }
-  .ctx-item {
-    padding: 8px 14px;
+  #perform-segue-submenu .ctx-item.current::after { content: ''; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .ctx-item,
+  .pl-submenu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 5px;
     font-size: 14px;
     letter-spacing: 0;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
     color: var(--text-primary);
-    transition: background 0.1s;
+    transition: background 0.08s, color 0.08s;
   }
-  .ctx-item:hover { background: var(--bg-hover); }
+  .ctx-item:hover,
+  .pl-submenu-item:hover { background: var(--bg-hover); }
+  .ctx-item:active,
+  .pl-submenu-item:active { background: var(--bg-active); }
+  .ctx-chevron { margin-left: auto; color: var(--text-dim); flex-shrink: 0; }
+  .ctx-has-sub:hover .ctx-chevron { color: var(--text-primary); }
   .ctx-danger { color: var(--red); }
-  .ctx-danger:hover { background: rgba(255,71,87,0.1); }
-  .ctx-warn { color: var(--red); opacity: 0.8; }
-  .ctx-warn:hover { background: rgba(255,71,87,0.08); }
-  .ctx-separator { height: 1px; background: var(--border); margin: 4px 0; }
+  .ctx-danger:hover { background: rgba(255,71,87,0.12); }
+  .ctx-warn { color: #ffb347; }
+  .ctx-warn:hover { background: rgba(255,179,71,0.1); }
+  .ctx-separator { height: 1px; background: var(--border); margin: 4px 6px; }
   .ctx-disabled { opacity: 0.4; pointer-events: none; }
   .ctx-hidden { display: none; }
 
@@ -2226,57 +2235,12 @@
   text-align: right;
 }
 
-/* Album context menu */
-#album-ctx-menu {
-  position: fixed;
-  background: var(--bg-card);
-  border: 1px solid var(--border-bright);
-  border-radius: 6px;
-  padding: 4px 0;
-  min-width: 130px;
-  z-index: 1000;
-  display: none;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-}
-#album-ctx-menu.show { display: block; }
 
-/* Playlist context menu */
-#pl-ctx-menu {
-  position: fixed;
-  background: var(--bg-card);
-  border: 1px solid var(--border-bright);
-  border-radius: 6px;
-  padding: 4px 0;
-  min-width: 130px;
-  z-index: 1000;
-  display: none;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-}
-#pl-ctx-menu.show { display: block; }
 
-/* Playlist submenu (Add to Playlist) */
-#pl-submenu {
-  position: fixed;
-  background: var(--bg-card);
-  border: 1px solid var(--border-bright);
-  border-radius: 6px;
-  padding: 4px 0;
-  min-width: 150px;
-  z-index: 1001;
-  display: none;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
-}
-#pl-submenu.show { display: block; }
 
-.pl-submenu-item {
-  padding: 7px 14px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-primary);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.pl-submenu-item:hover { background: var(--bg-hover); }
+
+
+
 .pl-submenu-item.new-pl { color: var(--accent); }
 
 /* ── SETTINGS PANEL ──────────────────────────────────── */
@@ -2348,7 +2312,7 @@
   .sp-tab-bar::-webkit-scrollbar { display: none; }
 
   .sp-tab {
-    flex-shrink: 0;
+    flex: 1 0 auto;
     background: none;
     border: none;
     border-bottom: 2px solid transparent;
@@ -2589,13 +2553,15 @@
     border: none;
     color: var(--text-dim);
     cursor: pointer;
-    padding: 2px;
+    padding: 6px;
+    margin: -4px;
+    border-radius: 4px;
     display: flex;
     align-items: center;
-    transition: color 0.1s;
+    transition: color 0.1s, background 0.1s;
     flex-shrink: 0;
   }
-  .section-collapse-btn:hover { color: var(--text-secondary); }
+  .section-collapse-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
   .section-collapse-btn svg { transition: transform 0.15s ease; }
   .section-collapse-btn.collapsed svg { transform: rotate(-90deg); }
 
@@ -3823,11 +3789,16 @@
   color: var(--text-dim);
   cursor: pointer;
   font-size: 14px;
-  padding: 0 2px;
+  padding: 4px;
+  margin: -4px 0;
+  border-radius: 4px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  transition: color 0.12s, opacity 0.12s;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  transition: color 0.12s, opacity 0.12s, background 0.12s;
   opacity: 0.25;
 }
 .row-chord-btn:hover { color: var(--text-secondary); opacity: 0.6; }
@@ -4006,4 +3977,67 @@
   font-size: 13px;
   color: var(--cyan);
   opacity: 0.85;
+}
+
+  /* ─── Loading spinner (song decoding / starting) ───────────────
+     Shown on the bottom player's play button and the song's row play button.
+     Both fade in after 150 ms so a fast (cached) load never flickers. */
+  @keyframes sh-spin { to { transform: rotate(360deg); } }
+  @keyframes sh-show { to { opacity: 1; } }
+  @keyframes sh-hide { to { opacity: 0; } }
+  /* Row play buttons are already absolutely positioned (the spinner anchors to
+     them as-is); only the bottom player's button needs a positioning context. */
+  #mp-play.is-loading { position: relative; }
+  #mp-play.is-loading > svg,
+  .track-row.is-loading .row-play-btn > svg { animation: sh-hide 0s 0.15s forwards; }
+  #mp-play.is-loading::after,
+  .track-row.is-loading .row-play-btn::after {
+    content: '';
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 1em; height: 1em;
+    margin: -0.5em 0 0 -0.5em;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-bottom-color: color-mix(in srgb, currentColor 35%, transparent);
+    opacity: 0;
+    animation: sh-show 0s 0.15s forwards, sh-spin 0.7s linear infinite;
+  }
+  .track-row.is-loading .row-play-btn { display: flex; color: var(--accent); }
+  .track-row.is-loading .row-play-indicator { visibility: hidden; }
+  @media (prefers-reduced-motion: reduce) {
+    #mp-play.is-loading::after,
+    .track-row.is-loading .row-play-btn::after { animation: sh-show 0s 0.15s forwards, sh-spin 2.4s linear infinite; }
+  }
+
+  /* Settings slider with its value beside it */
+  .sp-range-control input[type=range] { width: 130px; }
+  .sp-range-val { min-width: 36px; text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-secondary); }
+
+  /* Perform list column header (sortable) */
+  .perform-sort-bar { margin: 0 10px; background: transparent; }
+  .perform-col-name { flex: 2; min-width: 0; text-align: left; }
+  .perform-col-bpm { width: 44px; flex-shrink: 0; text-align: center; }
+  .perform-col-timesig { width: 56px; flex-shrink: 0; text-align: center; }
+  .perform-sort-bar .lib-sort-btn { display: inline-flex; align-items: center; gap: 4px; height: 100%; }
+  .perform-col-bpm, .perform-col-timesig { justify-content: center; }
+  .perform-sort-bar .lib-col-dur { justify-content: flex-end; }
+  .perform-sort-bar .lib-sort-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+
+/* Non-default Perform click subdivision, next to a song name */
+.row-subdiv-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  justify-content: center;
+  margin-left: 6px;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 4px;
 }

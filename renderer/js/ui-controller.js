@@ -1,9 +1,10 @@
 // ─── UI CONTROLLER ───────────────────────────────────────────
-import { formatTime, formatSize, matchShortcut as _matchShortcut, matchesQuery, sortTracks } from './ui-utils.js';
+import { placeMenu, placeSubmenu, closeMenus } from './menus.js';
+import { formatTime, formatSize, matchShortcut as _matchShortcut, matchesQuery, sortTracks, performKey, subdivBadge } from './ui-utils.js';
 import { resume, getCtx, setMasterVolume } from './audio-engine.js';
 import { ICONS } from './icons.js';
 import * as LibraryManager from './library-manager.js';
-import { TrackPlayer, players, registerStems, unregisterStems, hasStems, getGuitarLevel, setGuitarLevel, DEFAULT_GUITAR_LEVEL } from './track-player.js';
+import { TrackPlayer, players, registerStems, unregisterStems, hasStems, getGuitarLevel, setGuitarLevel, getDefaultGuitarLevel, setDefaultGuitarLevel, stemsInfo, loadingTracks } from './track-player.js';
 import { Metronome, TapTempo } from './metronome.js';
 import { VOICE_LANGUAGES, loadGuideVoice, getVoiceSettings, setVoiceSettings, defaultVoiceRoot } from './guide-voice.js';
 import { renderWaveform, buildWaveformLayers, renderPlayerWaveform } from './waveform.js';
@@ -787,8 +788,7 @@ function showMiniplayer(trackId) {
     { el: document.getElementById('mp-track-name'), text: track.name },
     { el: document.getElementById('mp-track-sub'), text: (track.artist && mpAlbum) ? track.artist + ' \u2014 ' + mpAlbum : (track.artist || mpAlbum || '—') },
   ]);
-  const st = track.semitones || 0;
-  const mpCents = track.cents ?? 0;
+  const { semitones: st, cents: mpCents } = activeKey(track);
   const hasOffset = st !== 0 || mpCents !== 0;
   const mpStVal = document.getElementById('mp-semitones-val');
   mpStVal.textContent = miniplayerXposeLabel(track);
@@ -911,6 +911,15 @@ function resetSpeedSlider() {
   valEl.classList.remove('speed-active');
   updateRangeFill(sl);
 }
+
+// Loading spinner: track-player flags a song while it decodes / starts.
+function paintLoading(trackId, loading) {
+  document.getElementById('mp-play').classList.toggle('is-loading', loadingTracks.size > 0);
+  document.querySelectorAll(`.row-play-btn[data-id="${CSS.escape(trackId)}"]`).forEach(b => {
+    b.closest('.track-row')?.classList.toggle('is-loading', loading);
+  });
+}
+window.addEventListener('stagehand-loading', e => paintLoading(e.detail.trackId, e.detail.loading));
 
 function syncMiniplayerPlayBtn(isPlaying) {
   const btn = document.getElementById('mp-play');
@@ -1046,7 +1055,7 @@ if ('mediaSession' in navigator) {
     if (!currentPlayingId) return;
     const player = players[currentPlayingId];
     if (!player) return;
-    disarmPerform();
+    leavePerform();
     player.stop();
     hideMiniplayer();
     renderCurrentTab();
@@ -1068,7 +1077,7 @@ if (window.__TAURI__) {
     if (!currentPlayingId) return;
     const player = players[currentPlayingId];
     if (!player) return;
-    disarmPerform();
+    leavePerform();
     player.stop();
     hideMiniplayer();
     renderCurrentTab();
@@ -1158,28 +1167,30 @@ document.getElementById('mp-xpose-dec').addEventListener('click', e => {
   if (!currentPlayingId) return;
   const track = tracks.find(t => t.id === currentPlayingId);
   if (!track) return;
-  if (e.ctrlKey && e.shiftKey) applyCents(track.id, -10);
-  else if (e.shiftKey)         applyCents(track.id, -1);
-  else                         applyTranspose(track.id, (track.semitones || 0) - 1);
+  const perform = isPerformTrack(track.id);
+  if (e.ctrlKey && e.shiftKey) applyCents(track.id, -10, perform);
+  else if (e.shiftKey)         applyCents(track.id, -1, perform);
+  else                         applyTranspose(track.id, activeKey(track).semitones - 1, false, perform);
 });
 document.getElementById('mp-xpose-inc').addEventListener('click', e => {
   if (!currentPlayingId) return;
   const track = tracks.find(t => t.id === currentPlayingId);
   if (!track) return;
-  if (e.ctrlKey && e.shiftKey) applyCents(track.id, 10);
-  else if (e.shiftKey)         applyCents(track.id, 1);
-  else                         applyTranspose(track.id, (track.semitones || 0) + 1);
+  const perform = isPerformTrack(track.id);
+  if (e.ctrlKey && e.shiftKey) applyCents(track.id, 10, perform);
+  else if (e.shiftKey)         applyCents(track.id, 1, perform);
+  else                         applyTranspose(track.id, activeKey(track).semitones + 1, false, perform);
 });
 document.getElementById('mp-xpose-reset').addEventListener('click', () => {
   if (!currentPlayingId) return;
-  applyTranspose(currentPlayingId, 0, true);
+  applyTranspose(currentPlayingId, 0, true, isPerformTrack(currentPlayingId));
 });
 
 document.getElementById('mp-semitones-val').addEventListener('click', () => {
   if (!currentPlayingId) return;
   const valEl = document.getElementById('mp-semitones-val');
   if (_xpPopTrackId === currentPlayingId) closeXposePopover();
-  else openXposePopover(currentPlayingId, valEl);
+  else openXposePopover(currentPlayingId, valEl, isPerformTrack(currentPlayingId));
 });
 
 document.getElementById('mp-vol').addEventListener('input', function() {
@@ -1531,10 +1542,19 @@ async function loadLibrary() {
         }
       }
     } catch (e) { console.warn('stems_list failed', e); }
+    // One-time: per-song Perform subdivisions saved as quarter came from cycling the
+    // metronome button (it used to save every press). Quarter is the default now, so
+    // clear them; other choices stay.
+    if (!localStorage.getItem('stagehand_mig_subdiv_q')) {
+      for (const t of tracks) {
+        if (t.performSubdiv === 1) { t.performSubdiv = null; LibraryManager.saveMeta({ id: t.id, performSubdiv: null }).catch(() => {}); }
+      }
+      localStorage.setItem('stagehand_mig_subdiv_q', '1');
+    }
     // Tracks with a separated guitar stem play through the stems (see track-player.js)
     tracks.forEach(t => {
       if (t.stems?.status === 'ready' && t.stems.rest && t.stems.guitar) {
-        registerStems(t.id, t.stems, t.guitarLevel ?? DEFAULT_GUITAR_LEVEL);
+        registerStems(t.id, t.stems, t.guitarLevel);
       }
     });
     // Initialize players eagerly for all loaded tracks
@@ -1649,8 +1669,9 @@ async function handleRelocate(trackId) {
 
 // ─── GUITAR LEVEL (separated stems) ───────────────────────────
 // Shown in the bottom player only for songs whose guitar stem has been separated.
-// 0% = guitar removed, 100% = original mix. Each song remembers its own level;
-// the default is 30%, and double-click resets to it.
+// 0% = guitar removed, 100% = original mix. Each song remembers its own level
+// once moved; until then it follows Settings → Audio → Default guitar mix.
+// Double-click puts the song back on the default.
 const mpGuitar    = document.getElementById('mp-guitar');
 const mpGuitarVal = document.getElementById('mp-guitar-val');
 const _guitarSaveTimers = new Map(); // trackId -> timer (per track, so a quick skip can't drop a save)
@@ -1659,7 +1680,7 @@ function paintGuitarLevel(level) {
   const pct = Math.round(level * 100);
   mpGuitar.value = String(pct);
   mpGuitarVal.textContent = pct + '%';
-  mpGuitarVal.classList.toggle('guitar-active', pct !== Math.round(DEFAULT_GUITAR_LEVEL * 100));
+  mpGuitarVal.classList.toggle('guitar-active', pct !== Math.round(getDefaultGuitarLevel() * 100));
   updateRangeFill(mpGuitar);
 }
 
@@ -1670,31 +1691,44 @@ function syncGuitarControl(trackId) {
   if (show) paintGuitarLevel(getGuitarLevel(trackId));
 }
 
+/** level null = back to the default guitar mix (forget the song's own level). */
 function applyGuitarLevel(level, { persist }) {
   const id = currentPlayingId;
   if (!id || !hasStems(id)) return;
-  paintGuitarLevel(level);
-  setGuitarLevel(id, level);
+  const own = level != null;
+  const eff = own ? level : getDefaultGuitarLevel();
+  paintGuitarLevel(eff);
+  setGuitarLevel(id, eff, own);
   const t = tracks.find(x => x.id === id);
-  if (t) t.guitarLevel = level;
+  if (t) t.guitarLevel = own ? level : null;
   if (persist) {
     clearTimeout(_guitarSaveTimers.get(id));
     _guitarSaveTimers.set(id, setTimeout(() => {
       _guitarSaveTimers.delete(id);
-      LibraryManager.saveMeta({ id, guitarLevel: level }).catch(e => console.warn('saveMeta guitarLevel failed', e));
+      LibraryManager.saveMeta({ id, guitarLevel: own ? level : null }).catch(e => console.warn('saveMeta guitarLevel failed', e));
     }, 300));
   }
 }
 
 mpGuitar.addEventListener('input', () => applyGuitarLevel(parseInt(mpGuitar.value, 10) / 100, { persist: true }));
-mpGuitar.addEventListener('dblclick', () => applyGuitarLevel(DEFAULT_GUITAR_LEVEL, { persist: true }));
+mpGuitar.addEventListener('dblclick', () => applyGuitarLevel(null, { persist: true }));
+
+/** Settings changed the default guitar mix: songs without their own level follow it. */
+function onDefaultGuitarLevelChanged(level) {
+  for (const [id, s] of stemsInfo) {
+    if (s.own) continue;
+    if (id === currentPlayingId) setGuitarLevel(id, level, false);
+    else s.level = level;
+  }
+  if (currentPlayingId && hasStems(currentPlayingId)) paintGuitarLevel(getGuitarLevel(currentPlayingId));
+}
 
 // ─── PLAY TRACK ───────────────────────────────────────────────
 async function playTrack(id, fromPlaylistId, slotIdx) {
   const track = tracks.find(t => t.id === id);
   if (!track) return;
   if (isPerforming()) { notify('Stop the Perform session first', 'error'); return; }
-  disarmPerform(); // a normal library play takes the bottom player back from Perform
+  leavePerform(); // a normal library play takes the bottom player back from Perform
 
   // Track which playlist context launched this playback
   if (fromPlaylistId !== undefined) {
@@ -1852,6 +1886,7 @@ function buildTrackRow(track) {
   const row = document.createElement('div');
   row.className = 'track-row'
     + (track.id === currentPlayingId ? ' playing' : '')
+    + (loadingTracks.has(track.id) ? ' is-loading' : '')
     + (selectedIds.has(track.id) ? ' selected' : '')
     + (track._missing ? ' missing' : '');
   row.dataset.id = track.id;
@@ -1885,7 +1920,7 @@ function buildTrackRow(track) {
     <div class="row-name-col">
       <button class="row-chord-btn${!!(track.chordPdf || track.chordPro) ? ' has-chart' : ''}" data-chord-id="${escHtml(track.id)}" title="Chord chart" aria-label="Chord chart">${ICONS.chord}</button>
       <div class="row-name">${escHtml(track.name)}</div>
-      ${stemsBadge(track)}
+      ${stemsBadge(track)}${subdivBadge(track)}
       ${missingBadge}
     </div>
     <div class="row-artist">${escHtml(artist)}</div>
@@ -1947,9 +1982,16 @@ function buildTrackRow(track) {
   return row;
 }
 
+/** The key the bottom player shows/edits for a song: its Perform key while the
+ * song is armed in Perform, otherwise its Library key. */
+function activeKey(track) {
+  return isPerformTrack(track.id)
+    ? performKey(track)
+    : { semitones: track.semitones || 0, cents: track.cents ?? 0 };
+}
+
 function miniplayerXposeLabel(track) {
-  const st  = track.semitones || 0;
-  const cts = track.cents ?? 0;
+  const { semitones: st, cents: cts } = activeKey(track);
   const stLabel  = st  > 0 ? `+${st}`   : `${st}`;
   const ctsLabel = cts > 0 ? ` +${cts}¢` : cts < 0 ? ` ${cts}¢` : '';
   if (track.keyRoot != null) {
@@ -1961,18 +2003,29 @@ function miniplayerXposeLabel(track) {
   return stLabel + ctsLabel;
 }
 
-function applyTranspose(id, newSemitones, resetCents = false) {
+/** perform = edit the song's Perform key (separate from its Library key). */
+function applyTranspose(id, newSemitones, resetCents = false, perform = false) {
   const track = tracks.find(t => t.id === id);
   if (!track) return;
-  track.semitones = Math.max(-12, Math.min(12, newSemitones));
-  if (resetCents) track.cents = 0;
-  players[id]?.setSemitones(track.semitones);
-  if (resetCents) players[id]?.setCents(0);
+  const st = Math.max(-12, Math.min(12, newSemitones));
+  if (perform) {
+    track.performCents = resetCents ? 0 : performKey(track).cents; // pin cents so it no longer follows Library
+    track.performSemitones = st;
+  } else {
+    track.semitones = st;
+    if (resetCents) track.cents = 0;
+  }
+  // The engine plays the Perform key while the song is armed in Perform.
+  if (perform === isPerformTrack(id)) {
+    players[id]?.setSemitones(st);
+    if (resetCents) players[id]?.setCents(0);
+  }
   saveTrackMeta(track);
   if (id === currentPlayingId) {
     const valEl    = document.getElementById('mp-semitones-val');
     const resetEl  = document.getElementById('mp-xpose-reset');
-    const hasOffset = track.semitones !== 0 || (track.cents ?? 0) !== 0;
+    const k = activeKey(track);
+    const hasOffset = k.semitones !== 0 || k.cents !== 0;
     if (valEl)   { valEl.textContent = miniplayerXposeLabel(track); valEl.classList.toggle('xpose-active', hasOffset); }
     if (resetEl) resetEl.classList.toggle('xpose-reset-visible', hasOffset);
   }
@@ -1980,16 +2033,24 @@ function applyTranspose(id, newSemitones, resetCents = false) {
   renderCurrentTab();
 }
 
-function applyCents(id, delta) {
+function applyCents(id, delta, perform = false) {
   const track = tracks.find(t => t.id === id);
   if (!track) return;
-  track.cents = Math.max(-50, Math.min(50, (track.cents ?? 0) + delta));
-  players[id]?.setCents(track.cents);
+  let cts;
+  if (perform) {
+    const k = performKey(track);
+    track.performSemitones = k.semitones; // pin semitones so it no longer follows Library
+    cts = track.performCents = Math.max(-50, Math.min(50, k.cents + delta));
+  } else {
+    cts = track.cents = Math.max(-50, Math.min(50, (track.cents ?? 0) + delta));
+  }
+  if (perform === isPerformTrack(id)) players[id]?.setCents(cts);
   saveTrackMeta(track);
   if (id === currentPlayingId) {
     const valEl   = document.getElementById('mp-semitones-val');
     const resetEl = document.getElementById('mp-xpose-reset');
-    const hasOffset = track.semitones !== 0 || track.cents !== 0;
+    const k = activeKey(track);
+    const hasOffset = k.semitones !== 0 || k.cents !== 0;
     if (valEl)   { valEl.textContent = miniplayerXposeLabel(track); valEl.classList.toggle('xpose-active', hasOffset); }
     if (resetEl) resetEl.classList.toggle('xpose-reset-visible', hasOffset);
   }
@@ -2058,6 +2119,7 @@ function buildArtistDrillTrackRow(track) {
   const row = document.createElement('div');
   row.className = 'track-row'
     + (track.id === currentPlayingId ? ' playing' : '')
+    + (loadingTracks.has(track.id) ? ' is-loading' : '')
     + (selectedIds.has(track.id) ? ' selected' : '');
   row.dataset.id = track.id;
   row.style.height = ROW_H + 'px';
@@ -2085,7 +2147,7 @@ function buildArtistDrillTrackRow(track) {
     </div>
     <div class="row-info">
       <div class="row-name">${escHtml(track.name)}</div>
-      ${stemsBadge(track)}
+      ${stemsBadge(track)}${subdivBadge(track)}
     </div>
     <div class="row-key">${escHtml(origKey2)}</div>
     <div class="row-bpm">${track.bpm ? escHtml(String(track.bpm)) : ''}</div>
@@ -2846,6 +2908,7 @@ function buildPlaylistTrackRow(slot, idx, pl) {
   const isPlaying = track.id === currentPlayingId && activePlaylistId === pl.id && currentPlayingSlotIdx === idx;
   row.className = 'track-row'
     + (isPlaying ? ' playing' : '')
+    + (loadingTracks.has(track.id) ? ' is-loading' : '')
     + (selectedPlSlotIndices.has(idx) ? ' selected' : '');
   row.dataset.id = track.id;
   row.dataset.plIdx = idx;
@@ -2877,7 +2940,7 @@ function buildPlaylistTrackRow(slot, idx, pl) {
     <div class="row-name-col">
       <button class="row-chord-btn${!!(track.chordPdf || track.chordPro) ? ' has-chart' : ''}" data-chord-id="${escHtml(track.id)}" title="Chord chart" aria-label="Chord chart">${ICONS.chord}</button>
       <div class="row-name">${escHtml(track.name)}</div>
-      ${stemsBadge(track)}
+      ${stemsBadge(track)}${subdivBadge(track)}
     </div>
     <div class="row-artist">${escHtml(artist)}</div>
     <div class="row-album">${escHtml(albumLabel)}</div>
@@ -3150,11 +3213,7 @@ const plCtxMenu = document.getElementById('pl-ctx-menu');
 
 function showPlCtxMenu(e, plId) {
   plCtxMenuId = plId;
-  const x = Math.min(e.clientX, window.innerWidth - 150);
-  const y = Math.min(e.clientY, window.innerHeight - 80);
-  plCtxMenu.style.left = x + 'px';
-  plCtxMenu.style.top  = y + 'px';
-  plCtxMenu.classList.add('show');
+  placeMenu(plCtxMenu, e.clientX, e.clientY);
 }
 
 plCtxMenu.addEventListener('click', async e => {
@@ -3209,13 +3268,13 @@ function showAddToPlaylistSubmenu(e, trackIds) {
       plSubmenu.appendChild(item);
     });
     const sep = document.createElement('div');
-    sep.style.cssText = 'height:1px;background:var(--border);margin:4px 0;';
+    sep.className = 'ctx-separator';
     plSubmenu.appendChild(sep);
   }
 
   const newItem = document.createElement('div');
   newItem.className = 'pl-submenu-item new-pl';
-  newItem.textContent = '+ New Playlist…';
+  newItem.textContent = 'New Playlist…';
   newItem.addEventListener('click', async () => {
     plSubmenu.classList.remove('show');
     const pl = {
@@ -3242,14 +3301,7 @@ function showAddToPlaylistSubmenu(e, trackIds) {
   });
   plSubmenu.appendChild(newItem);
 
-  // Position submenu to the right of context menu, or left if no space
-  const ctxRect = ctxMenu.getBoundingClientRect();
-  let x = ctxRect.right + 2;
-  if (x + 160 > window.innerWidth) x = ctxRect.left - 162;
-  const y = Math.min(e.clientY, window.innerHeight - (playlists.length * 32 + 70));
-  plSubmenu.style.left = x + 'px';
-  plSubmenu.style.top  = y + 'px';
-  plSubmenu.classList.add('show');
+  placeSubmenu(plSubmenu, ctxMenu.querySelector('[data-action="add-to-playlist"]'));
 }
 
 document.addEventListener('click', () => plSubmenu.classList.remove('show'));
@@ -3296,7 +3348,7 @@ function renderCurrentTab() {
   // Show sort bar on Songs tab only
   const sortBar = document.getElementById('lib-sort-bar');
   sortBar.classList.toggle('hidden', activeTab !== 'songs');
-  document.querySelectorAll('.lib-sort-btn').forEach(btn => {
+  document.querySelectorAll('#lib-sort-bar .lib-sort-btn').forEach(btn => {
     const isActive = btn.dataset.sort === songsSortField;
     btn.classList.toggle('active', isActive);
     btn.innerHTML = btn.dataset.sort === 'name'     ? 'Name'
@@ -3578,10 +3630,10 @@ function applyScale() {
 }
 
 document.getElementById('scale-minus').addEventListener('click', () => {
-  if (uiScale > SCALE_MIN) { uiScale -= SCALE_STEP; localStorage.setItem('uiScale', uiScale); applyScale(); }
+  if (uiScale > SCALE_MIN) { uiScale -= SCALE_STEP; localStorage.setItem('uiScale', uiScale); applyScale(); fitSettingsPopup(); }
 });
 document.getElementById('scale-plus').addEventListener('click', () => {
-  if (uiScale < SCALE_MAX) { uiScale += SCALE_STEP; localStorage.setItem('uiScale', uiScale); applyScale(); }
+  if (uiScale < SCALE_MAX) { uiScale += SCALE_STEP; localStorage.setItem('uiScale', uiScale); applyScale(); fitSettingsPopup(); }
 });
 
 applyScale();
@@ -3674,11 +3726,19 @@ document.getElementById('export-library-json-btn').addEventListener('click', asy
     });
     tauriWin.onResized(updateMaxIcon);
 
-    // Manual drag: trigger unless click lands on interactive element
-    topbar.addEventListener('mousedown', e => {
-      if (!e.target.closest('button, input, a, select, [data-tauri-no-drag]')) {
-        tauriWin.startDragging();
+    // Manual drag: trigger unless click lands on interactive element.
+    // Double-click maximizes/restores like a native title bar. startDragging()
+    // runs a native move loop that swallows the dblclick event, so the second
+    // press is caught here by its click count instead.
+    topbar.addEventListener('mousedown', async e => {
+      if (e.button !== 0 || e.target.closest('button, input, a, select, [data-tauri-no-drag]')) return;
+      if (e.detail >= 2) {
+        e.preventDefault();
+        await tauriWin.toggleMaximize();
+        updateMaxIcon();
+        return;
       }
+      tauriWin.startDragging();
     });
   } else {
     // Fallback for plain browser dev
@@ -3704,10 +3764,24 @@ settingsBtn.addEventListener('click', e => {
   settingsPopup.classList.toggle('hidden', open);
   settingsBtn.classList.toggle('active', !open);
   if (!open) {
+    fitSettingsPopup();
     loadDeviceList();
     renderShortcuts();
   }
 });
+
+// Keep the popup inside the window so it always scrolls to its last row. A CSS
+// 100vh cap overshoots when the Display scale zooms the UI, pushing the bottom
+// off-screen where it can't be scrolled to.
+function fitSettingsPopup() {
+  if (settingsPopup.classList.contains('hidden')) return;
+  settingsPopup.style.maxHeight = '';
+  const r = settingsPopup.getBoundingClientRect();
+  const scale = settingsPopup.offsetHeight ? r.height / settingsPopup.offsetHeight : 1;
+  const room = (window.innerHeight - r.top - 12) / (scale || 1);
+  settingsPopup.style.maxHeight = Math.max(160, Math.floor(room)) + 'px';
+}
+window.addEventListener('resize', fitSettingsPopup);
 
 let _deviceList = [];
 // Output device currently applied to the Rust engine. loadDeviceList() runs on
@@ -3841,13 +3915,13 @@ function renderShortcuts() {
     if (!groups[def.group]) groups[def.group] = [];
     groups[def.group].push(shortcuts[def.id]);
   }
-  let html = '<p class="sp-shortcuts-hint">Click any key to rebind · Double-click to reset</p>';
+  let html = '';
   for (const [group, items] of Object.entries(groups)) {
     html += `<div class="sp-shortcut-group">${group}</div>`;
     for (const sc of items) {
       html += `<div class="sp-shortcut-row" data-sc-id="${sc.id}">` +
         `<span>${sc.label}</span>` +
-        `<span class="sp-keys sp-keys-editable" data-sc-id="${sc.id}">${_shortcutChips(sc)}</span>` +
+        `<span class="sp-keys sp-keys-editable" data-sc-id="${sc.id}" title="Click to change · double-click to reset">${_shortcutChips(sc)}</span>` +
         `</div>`;
     }
   }
@@ -4177,7 +4251,9 @@ initPerformPanel({
   getTracks: () => tracks,
   getMasterVolume: () => masterVolume,
   notify: (msg, type) => notify(msg, type),
+  onSetSubdivision: (id, n) => setPerformSubdivision(id, n),
   onBeforePerform: (id) => {
+    applyPerformSubdiv(id);
     // Perform drives the shared bottom player: make sure it shows this song.
     if (currentPlayingId !== id) showMiniplayer(id);
     currentRustTrackId = id;
@@ -4198,10 +4274,11 @@ initPerformPanel({
       players[id].loopEnd = 1;
     }
     const player = players[id];
-    player.semitones = track.semitones || 0;
-    player.cents = track.cents ?? 0;
+    player.semitones = performKey(track).semitones;
+    player.cents = performKey(track).cents;
     player.volume = track.volume !== undefined ? track.volume : 1.0;
     player.pauseOffset = 0;
+    applyPerformSubdiv(id);
     const cm = track.peaks ? { peaks: track.peaks, nativeDuration: track.nativeDuration, sampleRate: track.sampleRate } : null;
     await player.loadFile(track.filePath, cm);
     currentRustTrackId = id;
@@ -4216,7 +4293,7 @@ initPerformPanel({
   onClickTrackReady: () => { renderCurrentTab(); },
   onStemsReady: (id, paths) => {
     const t = tracks.find(x => x.id === id);
-    registerStems(id, paths, t?.guitarLevel ?? DEFAULT_GUITAR_LEVEL);
+    registerStems(id, paths, t?.guitarLevel);
     // The engine still holds the plain file if this song is loaded: force a reload on
     // next play so the stems take over (a song that is playing right now keeps going).
     const p = players[id];
@@ -4480,8 +4557,9 @@ trackList.addEventListener('click', e => {
 // ─── TRANSPOSE + CENTS POPOVER ───────────────────────────────
 let _xpPopTrackId = null;
 
-function openXposePopover(trackId, anchorEl) {
+function openXposePopover(trackId, anchorEl, perform = false) {
   _xpPopTrackId = trackId;
+  _xpPopPerform = perform;
   _syncXposePopover();
   const pop = document.getElementById('xpose-popover');
   pop.hidden = false;
@@ -4497,6 +4575,12 @@ function openXposePopover(trackId, anchorEl) {
     : (rect.top - ph - 4) + 'px';
 }
 
+// Popover opened from the bottom player on a Perform-armed song edits its Perform key.
+let _xpPopPerform = false;
+function popKey(track) {
+  return _xpPopPerform ? performKey(track) : { semitones: track.semitones || 0, cents: track.cents ?? 0 };
+}
+
 function closeXposePopover() {
   document.getElementById('xpose-popover').hidden = true;
   _xpPopTrackId = null;
@@ -4506,8 +4590,7 @@ function _syncXposePopover() {
   if (!_xpPopTrackId) return;
   const track = tracks.find(t => t.id === _xpPopTrackId);
   if (!track) return;
-  const st  = track.semitones || 0;
-  const cts = track.cents ?? 0;
+  const { semitones: st, cents: cts } = popKey(track);
   document.getElementById('xp-st-val').textContent    = st > 0 ? `+${st}st` : `${st}st`;
   document.getElementById('xp-cents-val').textContent  = cts > 0 ? `+${cts}¢` : `${cts}¢`;
   document.getElementById('xp-st-val').classList.toggle('xpose-active', st !== 0);
@@ -4518,12 +4601,12 @@ function _syncXposePopover() {
 document.getElementById('xp-dec').addEventListener('click', () => {
   if (!_xpPopTrackId) return;
   const t = tracks.find(x => x.id === _xpPopTrackId);
-  if (t) { applyTranspose(t.id, (t.semitones || 0) - 1); _syncXposePopover(); }
+  if (t) { applyTranspose(t.id, popKey(t).semitones - 1, false, _xpPopPerform); _syncXposePopover(); }
 });
 document.getElementById('xp-inc').addEventListener('click', () => {
   if (!_xpPopTrackId) return;
   const t = tracks.find(x => x.id === _xpPopTrackId);
-  if (t) { applyTranspose(t.id, (t.semitones || 0) + 1); _syncXposePopover(); }
+  if (t) { applyTranspose(t.id, popKey(t).semitones + 1, false, _xpPopPerform); _syncXposePopover(); }
 });
 // Hold-to-repeat for cents buttons: immediate step, 400ms delay, then accelerating repeat.
 // Ctrl+click = ±10¢ jump (no repeat).
@@ -4541,7 +4624,7 @@ document.getElementById('xp-inc').addEventListener('click', () => {
 
     function step(delta) {
       if (!_xpPopTrackId) return;
-      applyCents(_xpPopTrackId, delta);
+      applyCents(_xpPopTrackId, delta, _xpPopPerform);
       _syncXposePopover();
     }
 
@@ -4577,7 +4660,7 @@ document.getElementById('xp-inc').addEventListener('click', () => {
 }());
 document.getElementById('xp-reset').addEventListener('click', () => {
   if (!_xpPopTrackId) return;
-  applyTranspose(_xpPopTrackId, 0, true);
+  applyTranspose(_xpPopTrackId, 0, true, _xpPopPerform);
   _syncXposePopover();
 });
 
@@ -4587,7 +4670,7 @@ document.getElementById('xp-st-val').addEventListener('dblclick', () => {
   const track = tracks.find(t => t.id === _xpPopTrackId);
   if (!track) return;
   const valEl  = document.getElementById('xp-st-val');
-  const current = track.semitones || 0;
+  const current = popKey(track).semitones;
   const input = document.createElement('input');
   input.type = 'text';
   input.value = current;
@@ -4600,7 +4683,7 @@ document.getElementById('xp-st-val').addEventListener('dblclick', () => {
     const parsed = parseInt(input.value.trim(), 10);
     const val = isNaN(parsed) ? current : Math.max(-12, Math.min(12, parsed));
     input.replaceWith(valEl);
-    applyTranspose(track.id, val);
+    applyTranspose(track.id, val, false, _xpPopPerform);
     _syncXposePopover();
   }
   input.addEventListener('keydown', ev => {
@@ -4703,11 +4786,7 @@ function showCtxMenu(e, trackId, plContext = null) {
   if (cct) cct.textContent = _t?.clickTrack?.status === 'ready' ? 'Regenerate Click Track' : 'Create Click Track';
   const sst = ctxMenu.querySelector('[data-action="separate-stems"]');
   if (sst) sst.textContent = _t?.stems?.status === 'ready' ? 'Re-separate Guitar Stem' : 'Separate Guitar Stem';
-  const x = Math.min(e.clientX, window.innerWidth - 160);
-  const y = Math.min(e.clientY, window.innerHeight - 160);
-  ctxMenu.style.left = x + 'px';
-  ctxMenu.style.top  = y + 'px';
-  ctxMenu.classList.add('show');
+  placeMenu(ctxMenu, e.clientX, e.clientY);
 }
 
 document.addEventListener('click', () => ctxMenu.classList.remove('show'));
@@ -4715,6 +4794,16 @@ document.addEventListener('contextmenu', e => {
   if (!e.target.closest('.track-row')) ctxMenu.classList.remove('show');
 });
 trackList.addEventListener('scroll', () => ctxMenu.classList.remove('show'));
+
+ctxMenu.addEventListener('mouseover', e => {
+  const item = e.target.closest('.ctx-item');
+  if (!item || !ctxMenuTrackId) return;
+  if (item.dataset.action === 'add-to-playlist') {
+    if (!plSubmenu.classList.contains('show')) showAddToPlaylistSubmenu(e, selectedIds.size > 0 ? [...selectedIds] : [ctxMenuTrackId]);
+  } else {
+    plSubmenu.classList.remove('show');
+  }
+});
 
 ctxMenu.addEventListener('click', e => {
   const action = e.target.closest('[data-action]')?.dataset.action;
@@ -4787,11 +4876,7 @@ const albumCtxMenu = document.getElementById('album-ctx-menu');
 function showAlbumCtxMenu(e, albumName) {
   e.preventDefault();
   albumCtxMenuName = albumName;
-  const x = Math.min(e.clientX, window.innerWidth  - 140);
-  const y = Math.min(e.clientY, window.innerHeight - 60);
-  albumCtxMenu.style.left = x + 'px';
-  albumCtxMenu.style.top  = y + 'px';
-  albumCtxMenu.classList.add('show');
+  placeMenu(albumCtxMenu, e.clientX, e.clientY);
 }
 
 trackList.addEventListener('contextmenu', e => {
@@ -5005,9 +5090,43 @@ document.getElementById('mm-bpm-plus').addEventListener('click', () => {
 document.getElementById('mm-subdiv-select').addEventListener('change', function() {
   const subdiv = parseInt(this.value);
   Metronome.setSubdivision(subdiv);
-  localStorage.setItem('metronomeSubdiv', subdiv);
+  // While a song is armed in Perform this only changes the current play: the
+  // song's saved subdivision is set from the Perform right-click menu, so a
+  // stray press here can't overwrite it. Outside Perform it's the metronome's
+  // own setting.
+  if (!isPerformTrack(currentPlayingId)) localStorage.setItem('metronomeSubdiv', subdiv);
   performResubdivide();
 });
+
+function setSubdivUI(subdiv) {
+  Metronome.setSubdivision(subdiv);
+  document.getElementById('mm-subdiv-select').value = subdiv;
+  syncSubdivBtn(subdiv);
+}
+function globalSubdiv() {
+  const v = parseInt(localStorage.getItem('metronomeSubdiv'));
+  return [1, 2, 3, 4].includes(v) ? v : 1;
+}
+/** Perform song armed/started: use its saved subdivision (quarter if none). */
+function applyPerformSubdiv(id) {
+  const t = tracks.find(x => x.id === id);
+  setSubdivUI([1, 2, 3, 4].includes(t?.performSubdiv) ? t.performSubdiv : 1);
+}
+/** Perform right-click → Click Subdivision: the only place a song's subdivision is saved. */
+function setPerformSubdivision(id, n) {
+  const t = tracks.find(x => x.id === id);
+  if (!t) return;
+  t.performSubdiv = n === 1 ? null : n; // quarter is the default: store nothing
+  LibraryManager.saveMeta({ id, performSubdiv: t.performSubdiv }).catch(e => console.warn('saveMeta performSubdiv failed', e));
+  if (isPerformTrack(id)) { setSubdivUI(n); performResubdivide(); }
+  renderCurrentTab();
+  refreshPerformData();
+}
+/** Bottom player left Perform: back to the metronome's global subdivision. */
+function leavePerform() {
+  disarmPerform();
+  setSubdivUI(globalSubdiv());
+}
 
 const SUBDIV_ICONS = { 1: '♩', 2: '♪', 3: '♪³', 4: '♬' };
 function syncSubdivBtn(val) {
@@ -5095,6 +5214,24 @@ async function initGuideVoice() {
   await reloadGuideVoice();
 }
 initGuideVoice();
+
+// Settings > Audio > Guitar Stems: the level a separated song starts at (5% steps).
+(function initGuitarDefault() {
+  const input = document.getElementById('sp-guitar-default');
+  const val = document.getElementById('sp-guitar-default-val');
+  const paint = (lvl) => {
+    const pct = Math.round(lvl * 100);
+    input.value = String(pct);
+    val.textContent = pct + '%';
+    updateRangeFill(input);
+  };
+  paint(getDefaultGuitarLevel());
+  input.addEventListener('input', () => {
+    const lvl = setDefaultGuitarLevel(parseInt(input.value, 10) / 100);
+    paint(lvl);
+    onDefaultGuitarLevelChanged(lvl);
+  });
+})();
 
 // ─── TIME SIGNATURE ───────────────────────────────────────────
 function syncTimeSigUI(num, den) {

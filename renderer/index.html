@@ -10,9 +10,9 @@
 <div id="app">
 
   <!-- TOPBAR -->
-  <div id="topbar" data-tauri-drag-region>
-    <div class="logo" data-tauri-drag-region>Stage<span data-tauri-drag-region>hand</span></div>
-    <div class="tagline" data-tauri-drag-region>Rehearsal Tool v1.0</div>
+  <div id="topbar">
+    <div class="logo">Stage<span>hand</span></div>
+    <div class="tagline">Rehearsal Tool v1.0</div>
     <div id="topbar-right" data-tauri-no-drag>
       <button id="settings-btn" title="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button>
       <div class="win-controls" role="group" aria-label="Window controls">
@@ -191,6 +191,22 @@
                 <input type="range" id="sp-voice-level" min="0" max="200" value="100">
               </div>
               <div class="sp-row"><span id="sp-voice-status" class="sp-label"></span></div>
+            </div>
+          </div>
+          <div class="sp-divider"></div>
+          <div class="sp-sec-hdr open" data-sec="aud-guitar">
+            <span class="sp-section-label">Guitar Stems</span>
+            <svg class="sp-sec-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="sp-sec-body open" id="sp-sec-aud-guitar">
+            <div class="sp-sec-body-inner">
+              <div class="sp-row">
+                <label class="sp-label" for="sp-guitar-default">Default guitar mix</label>
+                <div class="sp-control sp-range-control">
+                  <input type="range" id="sp-guitar-default" min="0" max="100" step="5" value="30">
+                  <span id="sp-guitar-default-val" class="sp-range-val">30%</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -501,7 +517,16 @@
           <div class="panel-title">Perform</div>
           <span class="library-count" id="perform-count-label"></span>
         </div>
-        <p class="perform-intro">Songs with a click track. Click a song to play it — it starts with a 2-bar count-off in the song's opening time signature.</p>
+        <div id="perform-sort-bar" class="lib-col-header perform-sort-bar hidden" role="toolbar" aria-label="Sort songs">
+          <div class="lib-col-spacer-art"></div>
+          <div class="lib-col-spacer-play"></div>
+          <button class="lib-sort-btn perform-col-name" data-sort="name">Name</button>
+          <button class="lib-sort-btn lib-col-artist" data-sort="artist">Artist</button>
+          <button class="lib-sort-btn lib-col-album" data-sort="album">Album</button>
+          <button class="lib-sort-btn perform-col-bpm" data-sort="bpm">BPM</button>
+          <button class="lib-sort-btn perform-col-timesig" data-sort="timeSig">Time Sig</button>
+          <button class="lib-sort-btn lib-col-dur" data-sort="duration">Duration</button>
+        </div>
         <div id="perform-list" class="perform-list"></div>
         <!-- Click offset + "Click starts at" are hidden for now (logic kept in perform-panel.js). -->
         <div id="perform-transport" class="perform-transport hidden">
@@ -782,37 +807,48 @@
   </div>
 </div>
 
-<div id="ctx-menu">
+<div id="ctx-menu" class="ctx-menu" role="menu">
   <div class="ctx-item" data-action="play">Play</div>
   <div class="ctx-item" data-action="info">Info</div>
+  <div class="ctx-item" data-action="rename">Rename</div>
+  <div class="ctx-separator"></div>
   <div class="ctx-item" data-action="create-click-track">Create Click Track</div>
   <div class="ctx-item" data-action="separate-stems">Separate Guitar Stem</div>
-  <div class="ctx-item" data-action="rename">Rename</div>
-  <div class="ctx-item ctx-danger ctx-hidden" data-action="remove-from-playlist">Remove from Playlist</div>
-  <div class="ctx-item ctx-warn ctx-hidden" data-action="relocate">⚠ Relocate file…</div>
-  <div class="ctx-item ctx-danger" data-action="delete">Delete from Library</div>
   <div class="ctx-separator"></div>
+  <div class="ctx-item ctx-has-sub" data-action="add-to-playlist">Add to Playlist<svg class="ctx-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></div>
   <div class="ctx-item" data-action="select-all">Select All</div>
-  <div class="ctx-item" data-action="add-to-playlist">Add to Playlist ▶</div>
+  <div class="ctx-separator"></div>
+  <div class="ctx-item ctx-warn ctx-hidden" data-action="relocate">Relocate File…</div>
+  <div class="ctx-item ctx-danger ctx-hidden" data-action="remove-from-playlist">Remove from Playlist</div>
+  <div class="ctx-item ctx-danger" data-action="delete">Delete from Library</div>
 </div>
 
-<div id="pl-ctx-menu">
+<div id="pl-ctx-menu" class="ctx-menu" role="menu">
   <div class="ctx-item" data-pl-action="rename">Rename</div>
+  <div class="ctx-separator"></div>
   <div class="ctx-item ctx-danger" data-pl-action="delete">Delete</div>
 </div>
 
-<div id="pl-submenu"></div>
+<div id="pl-submenu" class="ctx-menu ctx-submenu" role="menu"></div>
 
-<div id="perform-ctx-menu">
+<div id="perform-ctx-menu" class="ctx-menu" role="menu">
   <div class="ctx-item" data-perform-action="play">Play</div>
   <div class="ctx-separator"></div>
-  <div class="ctx-item" data-perform-action="segue">Segue into ▶</div>
+  <div class="ctx-item ctx-has-sub" data-perform-action="segue">Segue Into<svg class="ctx-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></div>
   <div class="ctx-item ctx-hidden" data-perform-action="unsegue">Remove Segue</div>
+  <div class="ctx-separator"></div>
+  <div class="ctx-item ctx-has-sub" data-perform-action="subdiv">Click Subdivision<svg class="ctx-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg></div>
 </div>
 
-<div id="perform-segue-submenu"></div>
+<div id="perform-segue-submenu" class="ctx-menu ctx-submenu" role="menu"></div>
+<div id="perform-subdiv-submenu" class="ctx-menu ctx-submenu" role="menu">
+  <div class="ctx-item" data-subdiv="1">Quarter</div>
+  <div class="ctx-item" data-subdiv="2">Eighth</div>
+  <div class="ctx-item" data-subdiv="3">Triplet</div>
+  <div class="ctx-item" data-subdiv="4">Sixteenth</div>
+</div>
 
-<div id="album-ctx-menu">
+<div id="album-ctx-menu" class="ctx-menu" role="menu">
   <div class="ctx-item" data-album-action="info">Edit Info</div>
   <div class="ctx-item" data-album-action="set-art">Set Artwork…</div>
 </div>
