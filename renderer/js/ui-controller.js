@@ -79,7 +79,7 @@ let shortcuts = _loadShortcuts();
 function matchShortcut(e, id) { return _matchShortcut(e, shortcuts[id]); }
 
 // ─── VIRTUAL SCROLL STATE ─────────────────────────────────────
-const ROW_H = 50;       // px — must match CSS .track-row height
+const ROW_H = 56;       // px — must match --row-h in style.css (Stage sizes block)
 const OVERSCAN = 5;     // extra rows above/below viewport
 let activeTab = 'songs'; // 'songs' | 'artists' | 'albums' | 'playlists'
 let currentArtistView = null; // null = artist list, string = drill-down artist name
