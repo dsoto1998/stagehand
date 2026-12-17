@@ -1,22 +1,23 @@
+  /* "Stage" look: warm charcoal, paper-white text, soft vermilion accent */
   :root {
-    --bg-base:       #000000;
-    --bg-panel:      #090909;
-    --bg-card:       #111111;
-    --bg-hover:      #1f1f1f;
-    --bg-active:     #1e1e1e;
-    --border:        #222222;
-    --border-bright: #2e2e2e;
-    --accent:        #0096C7;
-    --accent-dim:    #0077A0;
-    --accent-glow:   rgba(0,150,199,0.15);
-    --red:           #ff4757;
-    --red-dim:       #cc3344;
-    --cyan:          #47e8d4;
-    --cyan-dim:      #30b8aa;
-    --purple:        #9b6dff;
-    --text-primary:  #eeeef5;
-    --text-secondary:#9a9a9a;
-    --text-dim:      #707070;
+    --bg-base:       #0b0a09;
+    --bg-panel:      #141210;
+    --bg-card:       #1b1815;
+    --bg-hover:      #2a2520;
+    --bg-active:     #24201c;
+    --border:        #2a2622;
+    --border-bright: #3a342e;
+    --accent:        #ef8358;
+    --accent-dim:    #cf6a43;
+    --accent-glow:   rgba(239,131,88,0.15);
+    --red:           #ff4d6d;
+    --red-dim:       #cc3e57;
+    --cyan:          #ffd08a;
+    --cyan-dim:      #d9ac66;
+    --purple:        #a8c7e0;
+    --text-primary:  #f4efe8;
+    --text-secondary:#b8afa3;
+    --text-dim:      #968d82;
     --sidebar-w:     220px;
     --topbar-h:      52px;
   }
@@ -32,6 +33,10 @@
     --text-primary:  #111116;
     --text-secondary:#505058;
     --text-dim:      #888896;
+    --accent:        #c4552d;
+    --accent-dim:    #a8461f;
+    --accent-glow:   rgba(196,85,45,0.12);
+    --cyan:          #9a6a14;
     color-scheme: light;
   }
 
@@ -258,8 +263,8 @@
   .nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
   .nav-item.active {
     border-left-color: var(--accent);
-    background: var(--bg-active);
-    color: var(--accent);
+    background: var(--text-primary);
+    color: var(--bg-panel);
   }
   .nav-item .nav-icon { font-size: 16px; width: 20px; text-align: center; }
 
