@@ -94,3 +94,25 @@ The release workflow installs Python 3.10, `pip install`s this `requirements.txt
 fetches the Beat This! checkpoint into the torch hub cache (so `beat_detect.spec`
 can bundle it), runs PyInstaller with `beat_detect.spec`, and stages the output
 under `src-tauri/binaries/` before `tauri-action` builds the installer.
+
+## Guitar-stem sidecar (`stems.py`)
+
+Separates a song with Demucs `htdemucs_6s` and writes `rest.flac` (everything
+but guitar) and `guitar.flac` to `<APPDATA>/stems/<trackId>/`. The app mixes
+them live: `rest + level * guitar` (level 0 = guitar removed, 1 = original).
+Right-click a song → **Separate Guitar Stem**; the bottom player then shows a
+guitar-level slider (default 30%, double-click resets, remembered per song).
+
+Dev setup (separate venv — see `requirements-stems.txt`):
+
+```
+py -3.10 -m venv sidecar/.venv-stems
+sidecar/.venv-stems/Scripts/pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+sidecar/.venv-stems/Scripts/pip install -r sidecar/requirements-stems.txt
+set STAGEHAND_STEMS=python:F:\Claude\stagehand\sidecar\.venv-stems\Scripts\python.exe
+```
+
+Uses the GPU when torch sees one (~12x realtime on an RTX 4070); CPU works but
+is slow. Not yet part of the frozen/CI build — resolution order mirrors
+`beat_detect`: `STAGEHAND_STEMS` → `<resources>/stems/stems.exe` →
+`src-tauri/binaries/stems/stems.exe`.

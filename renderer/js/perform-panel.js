@@ -11,12 +11,12 @@
 // position on every playback_progress event.
 
 import * as LibraryManager from './library-manager.js';
-import { TrackPlayer, players } from './track-player.js';
+import { TrackPlayer, players, stemsInfo } from './track-player.js';
 import { Metronome } from './metronome.js';
 import { getCtx, resume } from './audio-engine.js';
 import { listen, invoke } from './tauri-api.js';
 import { formatTime } from './ui-utils.js';
-import { buildClickSchedule, applySubdivision } from './click-utils.js';
+import { buildClickSchedule, buildSegueEntrySchedule, openingNumerator, applySubdivision } from './click-utils.js';
 import { ICONS } from './icons.js';
 import { getCachedArtwork } from './artwork-manager.js';
 
@@ -36,10 +36,13 @@ let deps = {
   onArm: () => {},
   onPerformStopped: () => {},
   onClickTrackReady: () => {},
+  onStemsReady: () => {},
 };
 
 // jobs: trackId -> { state, message }
 const jobs = new Map();
+// Guitar-stem separation jobs, same shape. Shown in the same Processing Queue.
+const stemJobs = new Map();
 
 let selectedPerformId = null;
 let performing = false;
@@ -52,6 +55,14 @@ let currentAutoAnchor = null; // sidecar's anchorT for the currently-selected so
 let startAtSec = 0;    // where the NEXT play should start from (0 = full count-off; >0 = jump straight in)
 let performClicks = null;  // full click list (subdivisions included) for the active Perform session — reused to rebuild the schedule on a mid-session seek
 let performBaseClicks = null; // beat-level clicks before subdivision, so a live Subdivision change can re-expand
+let segueNext = null;      // { id, descriptor, beatOneInPrev } — the song the current one flows into
+let performDescriptor = null; // the playing song's beat grid + how its schedule was built,
+let performSchedOpts = null;  // so a segue set mid-song can rebuild the ending
+let posOffset = 0;         // the click schedule's timeline spans gapless segues: song time + posOffset
+let queued = null;         // { id, durPrev } — next song appended in the audio engine (gapless)
+let queueToken = 0;
+let lastProgCtx = 0;       // ctx time / song position of the latest playback_progress,
+let lastProgPos = 0;       // used to place the next song's beat one on the clock
 
 // ─── init ────────────────────────────────────────────────────
 
@@ -60,15 +71,33 @@ export function initPerformPanel(options = {}) {
 
   wireOffsetSlider();
   wireAnchorControl();
+  wirePerformContextMenu();
 
   listen('clicktrack_progress', e => onJobEvent(e.payload)).catch(() => {});
   listen('clicktrack_done', e => onJobDone(e.payload)).catch(() => {});
   listen('clicktrack_error', e => onJobEvent({ ...e.payload, stage: 'error' })).catch(() => {});
   listen('playback_progress', e => {
     if (!performing) return;
-    Metronome.reanchorClickSchedule(getCtx().currentTime, e.payload.position);
+    lastProgCtx = getCtx().currentTime;
+    lastProgPos = e.payload.position + posOffset;
+    Metronome.reanchorClickSchedule(lastProgCtx, lastProgPos);
   }).catch(() => {});
-  listen('playback_ended', () => { if (performing) stopPerform(); }).catch(() => {});
+  listen('playback_ended', () => {
+    if (!performing) return;
+    // Fallback hand-off when the gapless queue didn't take (small gap).
+    if (segueNext && Number.isFinite(segueNext.beatOneInPrev)) continueIntoSegue();
+    else stopPerform();
+  }).catch(() => {});
+  listen('playback_segued', e => onSegued(e.payload?.track_id)).catch(() => {});
+
+  listen('stems_progress', e => onStemEvent(e.payload)).catch(() => {});
+  listen('stems_done', e => onStemsDone(e.payload)).catch(() => {});
+  listen('stems_error', e => onStemEvent({ ...e.payload, stage: 'error' })).catch(() => {});
+  invoke('stems_status').then(list => {
+    for (const j of list || []) stemJobs.set(j.track_id, { state: j.state === 'analyzing' ? 'separating' : j.state, message: j.message });
+    renderQueue();
+    updateBadge();
+  }).catch(() => {});
 
   // Rebuild the queue after an app restart.
   invoke('clicktrack_status').then(list => {
@@ -83,6 +112,13 @@ export function initPerformPanel(options = {}) {
 /** Called by ui-controller when a "Create Click Track" action is dispatched. */
 export function markQueued(trackIds) {
   for (const id of trackIds) jobs.set(id, { state: 'queued' });
+  renderQueue();
+  updateBadge();
+}
+
+/** Called by ui-controller when "Separate Guitar Stem" is dispatched. */
+export function markStemsQueued(trackIds) {
+  for (const id of trackIds) stemJobs.set(id, { state: 'queued' });
   renderQueue();
   updateBadge();
 }
@@ -106,8 +142,34 @@ function onJobEvent(payload) {
   }
 }
 
+function onStemEvent(payload) {
+  if (!payload || !payload.track_id) return;
+  // The sidecar also reports 'loading' / 'writing'; fold them into the stages the UI knows.
+  const stage = payload.stage === 'loading' ? 'decoding' : payload.stage === 'writing' ? 'separating' : payload.stage;
+  stemJobs.set(payload.track_id, { state: stage, message: payload.message || null });
+  renderQueue();
+  updateBadge();
+  if (payload.stage === 'error' && payload.message && payload.message !== 'cancelled') {
+    const t = deps.getTracks().find(x => x.id === payload.track_id);
+    deps.notify(`Guitar separation failed for "${t?.name || payload.track_id}": ${payload.message}`, 'error');
+  }
+}
+
+async function onStemsDone(payload) {
+  const { track_id, rest, guitar } = payload;
+  stemJobs.set(track_id, { state: 'done' });
+  updateBadge();
+  const track = deps.getTracks().find(t => t.id === track_id);
+  const stems = { status: 'ready', rest, guitar, generatedAt: Date.now() };
+  if (track) track.stems = stems;
+  try { await LibraryManager.saveMeta({ id: track_id, stems }); } catch (e) { console.warn('saveMeta stems failed', e); }
+  deps.onStemsReady(track_id, { rest, guitar });
+  deps.notify(`Guitar stem ready: "${track?.name || track_id}"`, 'success');
+  renderQueue();
+}
+
 async function onJobDone(payload) {
-  const { track_id, numerator, tempo_bpm } = payload;
+  const { track_id, numerator, tempo_bpm, engine, kept_existing } = payload;
   jobs.set(track_id, { state: 'done' });
   updateBadge();
 
@@ -117,6 +179,7 @@ async function onJobDone(payload) {
     numerator: numerator || 4,
     tempoBpm: tempo_bpm || null,
     generatedAt: Date.now(),
+    ...(engine ? { engine } : {}),
   };
   const meta = { id: track_id, clickTrack };
   if (track && !track.timeSig && numerator) meta.timeSig = `${numerator}/4`;
@@ -127,7 +190,11 @@ async function onJobDone(payload) {
   }
   try { await LibraryManager.saveMeta(meta); } catch (e) { console.warn('saveMeta clickTrack failed', e); }
 
-  deps.notify(`Click track ready: "${track?.name || track_id}"`, 'success');
+  deps.notify(
+    kept_existing
+      ? `Kept the tempo map for "${track?.name || track_id}" (made with Claude Code - not overwritten)`
+      : `Click track ready: "${track?.name || track_id}"`,
+    'success');
   deps.onClickTrackReady(track_id);
   renderQueue();
   renderPerformList();
@@ -136,25 +203,28 @@ async function onJobDone(payload) {
 // ─── Processing Queue panel ──────────────────────────────────
 
 const STAGE_LABEL = {
-  queued: 'Queued', decoding: 'Decoding…', analyzing: 'Analyzing…', done: 'Done', error: 'Failed',
+  queued: 'Queued', decoding: 'Decoding…', analyzing: 'Analyzing…', separating: 'Separating…', done: 'Done', error: 'Failed',
 };
 
 function renderQueue() {
   const list = document.getElementById('queue-list');
   if (!list) return;
   const tracksById = new Map(deps.getTracks().map(t => [t.id, t]));
-  const entries = [...jobs.entries()];
+  const entries = [
+    ...[...jobs.entries()].map(([id, j]) => ({ id, j, kind: 'click' })),
+    ...[...stemJobs.entries()].map(([id, j]) => ({ id, j, kind: 'stems' })),
+  ];
 
   if (!entries.length) {
-    list.innerHTML = '<div class="perform-empty">No click tracks have been requested yet.<br>Right-click a song in the Library and choose <b>Create Click Track</b>.</div>';
+    list.innerHTML = '<div class="perform-empty">Nothing has been requested yet.<br>Right-click a song in the Library and choose <b>Create Click Track</b> or <b>Separate Guitar Stem</b>.</div>';
     return;
   }
 
-  list.innerHTML = entries.map(([id, j]) => {
+  list.innerHTML = entries.map(({ id, j, kind }) => {
     const t = tracksById.get(id);
-    const name = t?.name || id;
-    const active = j.state === 'decoding' || j.state === 'analyzing';
-    const pct = j.state === 'done' ? 100 : j.state === 'analyzing' ? 66 : j.state === 'decoding' ? 25 : j.state === 'queued' ? 8 : 0;
+    const name = (t?.name || id) + (kind === 'stems' ? ' — guitar stem' : '');
+    const active = j.state === 'decoding' || j.state === 'analyzing' || j.state === 'separating';
+    const pct = j.state === 'done' ? 100 : (j.state === 'analyzing' || j.state === 'separating') ? 66 : j.state === 'decoding' ? 25 : j.state === 'queued' ? 8 : 0;
     const label = j.state === 'error' ? (j.message || 'Failed') : STAGE_LABEL[j.state] || j.state;
     return `
       <div class="queue-row ${j.state}">
@@ -162,7 +232,7 @@ function renderQueue() {
         <div class="queue-row-bar"><div class="queue-row-fill ${active ? 'anim' : ''}" style="width:${pct}%"></div></div>
         <div class="queue-row-state">${escHtml(label)}</div>
         ${j.state === 'queued' || j.state === 'error'
-          ? `<button class="queue-row-x" data-cancel="${escAttr(id)}" title="Remove">&times;</button>`
+          ? `<button class="queue-row-x" data-cancel="${escAttr(id)}" data-kind="${kind}" title="Remove">&times;</button>`
           : '<span class="queue-row-x-spacer"></span>'}
       </div>`;
   }).join('');
@@ -170,8 +240,13 @@ function renderQueue() {
   list.querySelectorAll('[data-cancel]').forEach(btn => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.cancel;
-      invoke('clicktrack_cancel', { trackId: id }).catch(() => {});
-      jobs.delete(id);
+      if (btn.dataset.kind === 'stems') {
+        invoke('stems_cancel', { trackId: id }).catch(() => {});
+        stemJobs.delete(id);
+      } else {
+        invoke('clicktrack_cancel', { trackId: id }).catch(() => {});
+        jobs.delete(id);
+      }
       renderQueue();
       updateBadge();
     });
@@ -181,7 +256,8 @@ function renderQueue() {
 function updateBadge() {
   const badge = document.getElementById('queue-badge');
   if (!badge) return;
-  const active = [...jobs.values()].filter(j => j.state === 'queued' || j.state === 'decoding' || j.state === 'analyzing').length;
+  const busy = j => j.state !== 'done' && j.state !== 'error';
+  const active = [...jobs.values()].filter(busy).length + [...stemJobs.values()].filter(busy).length;
   badge.textContent = String(active);
   badge.classList.toggle('hidden', active === 0);
 }
@@ -217,7 +293,7 @@ function renderPerformList() {
           <div class="row-play-indicator"></div>
           <button class="row-play-btn" data-id="${escAttr(t.id)}" aria-label="${playingNow ? 'Pause' : 'Play'}">${playingNow ? ICONS.pause : ICONS.play}</button>
         </div>
-        <div class="row-name-col"><div class="row-name">${escHtml(t.name)}</div></div>
+        <div class="row-name-col"><div class="row-name">${escHtml(t.name)}</div>${t.stems?.status === 'ready' ? `<span class="row-stems-badge" title="Guitar stem separated">${ICONS.guitar}</span>` : ''}${segueLabel(t)}</div>
         <div class="row-artist">${escHtml(t.artist || '')}</div>
         <div class="row-bpm">${escHtml(bpm)}</div>
         <div class="row-timesig">${escHtml(t.timeSig || '')}</div>
@@ -228,6 +304,237 @@ function renderPerformList() {
   list.querySelectorAll('.perform-row').forEach(row => {
     row.addEventListener('click', () => activatePerformRow(row.dataset.id));
   });
+}
+
+/** "→ Next Song" under a row's name when it segues into another song. */
+function segueLabel(t) {
+  const next = t.segueTo && performTracks().find(x => x.id === t.segueTo);
+  return next ? `<div class="row-segue">→ ${escHtml(next.name)}</div>` : '';
+}
+
+// ─── right-click menu: Play / Segue into ▶ / Remove Segue ─────
+
+let ctxTrackId = null;
+
+function wirePerformContextMenu() {
+  const list = document.getElementById('perform-list');
+  const menu = document.getElementById('perform-ctx-menu');
+  const sub = document.getElementById('perform-segue-submenu');
+  if (!list || !menu || !sub) return;
+  const hide = () => { menu.classList.remove('show'); sub.classList.remove('show'); };
+
+  list.addEventListener('contextmenu', e => {
+    const row = e.target.closest('.perform-row');
+    if (!row) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ctxTrackId = row.dataset.id;
+    const t = deps.getTracks().find(x => x.id === ctxTrackId);
+    menu.querySelector('[data-perform-action="unsegue"]').classList.toggle('ctx-hidden', !t?.segueTo);
+    sub.classList.remove('show');
+    placeMenu(menu, e.clientX, e.clientY);
+  });
+
+  menu.addEventListener('click', e => {
+    const action = e.target.closest('[data-perform-action]')?.dataset.performAction;
+    if (!action || !ctxTrackId) return;
+    if (action === 'segue') {
+      e.stopPropagation();
+      showSegueSubmenu(e.target.closest('.ctx-item'));
+      return;
+    }
+    hide();
+    if (action === 'play') activatePerformRow(ctxTrackId);
+    else if (action === 'unsegue') setSegue(ctxTrackId, null);
+  });
+
+  sub.addEventListener('click', e => {
+    const id = e.target.closest('[data-segue-id]')?.dataset.segueId;
+    if (!id || !ctxTrackId) return;
+    hide();
+    setSegue(ctxTrackId, id);
+  });
+
+  document.addEventListener('click', hide);
+  document.addEventListener('contextmenu', e => { if (!e.target.closest('.perform-row')) hide(); });
+  list.addEventListener('scroll', hide);
+}
+
+function placeMenu(el, x, y) {
+  el.classList.add('show');
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) + 'px';
+  el.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) + 'px';
+}
+
+function showSegueSubmenu(anchorItem) {
+  const sub = document.getElementById('perform-segue-submenu');
+  const t = deps.getTracks().find(x => x.id === ctxTrackId);
+  const others = performTracks().filter(x => x.id !== ctxTrackId);
+  sub.innerHTML = others.length
+    ? others.map(x => `<div class="ctx-item${t?.segueTo === x.id ? ' current' : ''}" data-segue-id="${escAttr(x.id)}" title="${escAttr(x.name)}">${escHtml(x.name)}</div>`).join('')
+    : '<div class="ctx-item ctx-disabled">No other songs</div>';
+  const r = anchorItem.getBoundingClientRect();
+  const fitsRight = r.right + 220 < window.innerWidth;
+  placeMenu(sub, fitsRight ? r.right + 2 : r.left - 222, r.top);
+}
+
+/** Link `id` to flow straight into `nextId` (null = no segue). Saved on the
+ * track record, so chains (A → B → C) are remembered for every future play. */
+async function setSegue(id, nextId) {
+  const track = deps.getTracks().find(t => t.id === id);
+  if (!track) return;
+  track.segueTo = nextId || null;
+  try { await LibraryManager.saveMeta({ id, segueTo: track.segueTo }); } catch (e) { console.warn('saveMeta segueTo failed', e); }
+  renderPerformList();
+  if (performing && performTrackId === id) refreshLiveSegue();
+}
+
+/** The playing song's segue changed: rebuild its ending (count-in or not) and
+ * what follows, without restarting the song. */
+async function refreshLiveSegue() {
+  if (!performing || !performDescriptor) return;
+  const id = performTrackId;
+  const track = deps.getTracks().find(t => t.id === id);
+  const nextUp = await prepareSegue(track);
+  if (!performing || performTrackId !== id || !performDescriptor) return;
+  segueNext = nextUp ? { ...nextUp, beatOneInPrev: null } : null;
+  queued = null;
+  rebuildMergedSchedule();
+  if (performPlayer?.isPlaying) Metronome.replaceClickSchedule(performClicks);
+  armGapless();
+}
+
+/**
+ * Click list for the playing song, on the schedule's timeline (song time +
+ * posOffset). With a segue its last 2 bars count the next song in; once the
+ * next song is queued gaplessly, its clicks follow straight on.
+ */
+function rebuildMergedSchedule() {
+  const o = performSchedOpts || {};
+  const opts = { anchorOverrideSec: o.anchorOverrideSec, songDuration: o.songDuration, segueNumerator: segueNext?.numerator };
+  let nextEntry = null;
+  if (segueNext && queued && queued.id === segueNext.id) {
+    nextEntry = buildSegueEntrySchedule(segueNext.descriptor, {});
+    opts.segueBeatOne = queued.durPrev + nextEntry.beatOne;
+  }
+  const cur = o.entry
+    ? buildSegueEntrySchedule(performDescriptor, opts)
+    : buildClickSchedule(performDescriptor, { countOffBars: 2, ...opts });
+  if (segueNext) segueNext.beatOneInPrev = Number.isFinite(cur.segueBeatOne) ? cur.segueBeatOne : null;
+  const shift = (cs, d) => (d ? cs.map(c => ({ ...c, songT: c.songT + d })) : cs);
+  let merged = shift(cur.clicks, posOffset);
+  if (nextEntry) merged = merged.concat(shift(nextEntry.clicks, posOffset + queued.durPrev));
+  performBaseClicks = merged;
+  performClicks = applySubdivision(merged, Metronome.getSubdivision());
+  return cur;
+}
+
+/** Queue the next song in the audio engine right behind this one (gapless). */
+async function armGapless() {
+  const token = ++queueToken;
+  if (!performing || !segueNext) {
+    queued = null;
+    invoke('audio_queue_next', { trackId: null }).catch(() => {});
+    return;
+  }
+  const next = deps.getTracks().find(t => t.id === segueNext.id);
+  if (!next) return;
+  const st = stemsInfo.get(next.id);
+  let durPrev;
+  try {
+    durPrev = await invoke('audio_queue_next', {
+      trackId: next.id,
+      path: next.filePath,
+      restPath: st?.rest ?? null,
+      guitarPath: st?.guitar ?? null,
+      guitarLevel: st ? st.level : null,
+      semitones: next.semitones || 0,
+      cents: next.cents ?? 0,
+      speed: 1.0,
+    });
+  } catch (e) {
+    if (token !== queueToken || !performing) return;
+    if (String(e).includes('not_playing')) setTimeout(() => { if (token === queueToken) armGapless(); }, 400);
+    else console.warn('[stagehand] gapless queue failed, will hand off at song end:', e);
+    return;
+  }
+  if (token !== queueToken || !performing || !segueNext || segueNext.id !== next.id) return;
+  queued = { id: next.id, durPrev };
+  rebuildMergedSchedule();
+  Metronome.replaceClickSchedule(performClicks);
+}
+
+/** The audio engine just switched to the queued song — follow it. */
+async function onSegued(trackId) {
+  if (!performing || !queued || queued.id !== trackId || !segueNext) return;
+  const prevPlayer = performPlayer;
+  posOffset += queued.durPrev;
+  const s = segueNext;
+  queued = null;
+  segueNext = null;
+  ++queueToken;
+  const track = deps.getTracks().find(t => t.id === trackId);
+  if (prevPlayer) { prevPlayer.isPlaying = false; prevPlayer.pauseOffset = 0; }
+  performTrackId = trackId;
+  selectedPerformId = trackId;
+  startAtSec = 0;
+  performDescriptor = s.descriptor;
+  performSchedOpts = { entry: true, anchorOverrideSec: undefined, songDuration: track?.nativeDuration || track?.duration || undefined };
+  performPlayer = players[trackId] || (players[trackId] = new TrackPlayer(trackId));
+  performPlayer.semitones = track?.semitones || 0;
+  performPlayer.cents = track?.cents ?? 0;
+  performPlayer.volume = track?.volume !== undefined ? track.volume : 1.0;
+  performPlayer._masterVolume = deps.getMasterVolume();
+  performPlayer.adoptSegue(track?.nativeDuration || track?.duration || 0);
+  deps.onBeforePerform(trackId);
+  renderPerformList();
+  refreshAnchorControl(track);
+  // Chain on: this song may segue into another.
+  const nextUp = await prepareSegue(track);
+  if (!performing || performTrackId !== trackId) return;
+  segueNext = nextUp ? { ...nextUp, beatOneInPrev: null } : null;
+  rebuildMergedSchedule();
+  Metronome.replaceClickSchedule(performClicks);
+  armGapless();
+}
+
+/** Load what the next song needs before this one ends: its beat grid (for the
+ * count-in in this song's last bars) and its decoded audio (prefetch cache). */
+async function prepareSegue(track) {
+  const next = track.segueTo && performTracks().find(t => t.id === track.segueTo);
+  if (!next) return null;
+  try {
+    const descriptor = await invoke('clicktrack_get', { trackId: next.id });
+    invoke('audio_prefetch', {
+      path: next.filePath,
+      trackId: next.id,
+      cachedPeaks: next.peaks ?? null,
+      cachedDuration: next.nativeDuration ?? null,
+      keepFile: true,
+    }).catch(e => console.warn('[stagehand] segue prefetch failed:', e));
+    return { id: next.id, descriptor, numerator: openingNumerator(descriptor) };
+  } catch (e) {
+    console.warn('[stagehand] segue: next song has no click data', e);
+    return null;
+  }
+}
+
+/** The current song just ended: start the next one so its beat one lands
+ * exactly where this song's count-in pointed — no count-off of its own. */
+function continueIntoSegue() {
+  const s = segueNext;
+  segueNext = null;
+  const beatOneCtx = lastProgCtx + (s.beatOneInPrev + posOffset - lastProgPos); // click offset is added by the scheduler
+  if (startWatchRaf) { cancelAnimationFrame(startWatchRaf); startWatchRaf = null; }
+  Metronome.stopClickSchedule(); // already-scheduled clicks still sound
+  performPlayer = null;
+  performing = false;
+  selectedPerformId = s.id;
+  startAtSec = 0;
+  const t = deps.getTracks().find(x => x.id === s.id);
+  refreshAnchorControl(t);
+  startPerform({ segue: { descriptor: s.descriptor, beatOneCtx } });
 }
 
 /** Row click / play button: same behavior as a library row — play it, or
@@ -335,7 +642,7 @@ function wireAnchorControl() {
 
 function fmtOffset(ms) { return `${ms > 0 ? '+' : ''}${ms} ms`; }
 
-async function startPerform() {
+async function startPerform(entry = null) {
   if (starting || performing) return; // guards against a second click landing
   const id = selectedPerformId;       // before `performing` flips true below —
   const track = deps.getTracks().find(t => t.id === id); // a double-invoke was
@@ -351,22 +658,30 @@ async function startPerform() {
   // writes to the same output) so the two can't ever overlap.
   Metronome.stop();
 
-  let descriptor;
-  try {
-    descriptor = await invoke('clicktrack_get', { trackId: id });
-  } catch (e) {
-    starting = false;
-    deps.notify('Could not read click track data — try regenerating it', 'error');
-    return;
+  let descriptor = entry?.segue?.descriptor;
+  if (!descriptor) {
+    try {
+      descriptor = await invoke('clicktrack_get', { trackId: id });
+    } catch (e) {
+      starting = false;
+      deps.notify('Could not read click track data — try regenerating it', 'error');
+      return;
+    }
   }
-  const sched = buildClickSchedule(descriptor, {
-    countOffBars: 2,
-    anchorOverrideSec: TRIM_CONTROLS_ENABLED ? track.clickTrack?.anchorOverrideSec : undefined,
-  });
+  const anchorOverrideSec = TRIM_CONTROLS_ENABLED ? track.clickTrack?.anchorOverrideSec : undefined;
+  const songDuration = track.nativeDuration || track.duration || undefined;
+  // Segue: this song flows into the next one, whose count-in is our last 2 bars.
+  const nextUp = await prepareSegue(track);
+  performDescriptor = descriptor;
+  performSchedOpts = { entry: !!entry?.segue, anchorOverrideSec, songDuration };
+  posOffset = 0;
+  queued = null;
+  ++queueToken;
+  segueNext = nextUp ? { ...nextUp, beatOneInPrev: null } : null;
+  const sched = rebuildMergedSchedule();
   // Inherit the metronome panel's Subdivision (volume + accent are read live
   // by Metronome itself, so they already apply to Perform clicks).
-  performBaseClicks = sched.clicks;
-  sched.clicks = applySubdivision(sched.clicks, Metronome.getSubdivision());
+  sched.clicks = performClicks; // rebuildMergedSchedule set the base + subdivided lists
   if (!sched.clicks.length) {
     starting = false;
     deps.notify('Click track has no beats', 'error');
@@ -376,7 +691,7 @@ async function startPerform() {
   // Scrubbed to a test point: skip the count-off entirely, jump straight in.
   // Only clicks at/after the scrub point are scheduled; audio starts immediately
   // instead of waiting for the count-off's usual lead-in.
-  const startFrom = startAtSec > 0.05 ? startAtSec : 0;
+  const startFrom = !entry && startAtSec > 0.05 ? startAtSec : 0;
   const scheduledClicks = startFrom > 0 ? sched.clicks.filter(c => c.songT >= startFrom) : sched.clicks;
   const anchorSongTime = startFrom > 0 ? startFrom : sched.firstClickSongTime;
   if (!scheduledClicks.length) {
@@ -384,7 +699,6 @@ async function startPerform() {
     deps.notify('Seek position is past the last click — move it earlier', 'error');
     return;
   }
-  performClicks = sched.clicks; // kept for restartClickScheduleFrom() on a later mid-session seek
 
   deps.onBeforePerform(id);
 
@@ -414,7 +728,9 @@ async function startPerform() {
     performTrackId = id;
     renderPerformList();
 
-    const anchorCtx = ctx.currentTime + 0.2;
+    // Segue entry: beat one is already fixed on the clock by the previous song.
+    lastProgCtx = 0;
+    const anchorCtx = entry?.segue ? Math.max(entry.segue.beatOneCtx, ctx.currentTime + 0.02) : ctx.currentTime + 0.2;
     Metronome.startClickSchedule(scheduledClicks, {
       anchorCtxTime: anchorCtx,
       anchorSongTime,
@@ -430,6 +746,7 @@ async function startPerform() {
       if (!performing) return;
       if (ctx.currentTime >= audioStartCtx) {
         performPlayer.play(startFrom, effVol)
+          .then(() => armGapless())
           .catch(e => {
             console.error('[stagehand] Perform song playback failed:', e);
             deps.notify('Could not start song playback: ' + (e?.message || e), 'error');
@@ -479,12 +796,21 @@ function stopPerform({ keepPosition = false } = {}) {
   performTrackId = null;
   performClicks = null;
   performBaseClicks = null;
+  performDescriptor = null;
+  performSchedOpts = null;
+  segueNext = null;
+  queued = null;
+  posOffset = 0;
+  ++queueToken;
   if (!keepPosition) startAtSec = 0;
   renderPerformList();
   if (wasPerforming) deps.onPerformStopped();
 }
 
 export function isPerforming() { return performing; }
+
+/** True while Perform owns playback, including the hand-off into a segue's next song. */
+export function isPerformEngaged() { return performing || starting; }
 
 /** True when `id` is the song currently armed in the Perform panel. */
 export function isPerformTrack(id) { return !!id && id === selectedPerformId; }
@@ -507,16 +833,20 @@ export function performSeek(sec) {
   startAtSec = sec;
   // The player itself was already seeked by the caller; only the click
   // schedule needs rebuilding (see restartClickScheduleFrom).
-  if (performing) restartClickScheduleFrom(sec);
+  if (performing) {
+    // The seek rebuilt the engine's sink, dropping a queued next song: re-queue.
+    if (segueNext) { queued = null; rebuildMergedSchedule(); setTimeout(armGapless, 300); }
+    restartClickScheduleFrom(sec + posOffset);
+  }
 }
 
-/** The metronome panel's Subdivision changed — re-voice the running click. */
+/** The metronome panel's Subdivision changed - re-voice the running click right away. */
 export function performResubdivide() {
-  // Before the song audio starts (count-off) the schedule is anchored to the
-  // count-off timing; leave it alone and let the next start pick this up.
-  if (!performing || !performBaseClicks || !performPlayer?.isPlaying) return;
+  if (!performing || !performBaseClicks) return;
   performClicks = applySubdivision(performBaseClicks, Metronome.getSubdivision());
-  restartClickScheduleFrom(performPlayer.currentTime);
+  // Same timing map, new click list: works during the count-off too, where there
+  // is no song position to restart from.
+  Metronome.replaceClickSchedule(performClicks);
 }
 
 /** Drop the armed song (a normal library play took over the player). */

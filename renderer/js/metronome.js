@@ -133,15 +133,21 @@ function getBpm() { return bpm; }
 function getSubdivision() { return subdivision; }
 function setVolume(v) { volume = v; }
 function setSubdivision(s) {
+  const changed = s !== subdivision;
   subdivision = s;
-  if (isRunning) {
+  if (isRunning && changed) {
     const c = getCtx();
     const secPerBeat = (beatUnit === 8) ? 30 / bpm : 60 / bpm;
-    const elapsed = c.currentTime - startTime;
-    const nextBeatIndex = Math.ceil(elapsed / secPerBeat);
-    nextNoteTime = startTime + nextBeatIndex * secPerBeat;
-    totalBeats = (nextBeatIndex % beatsPerBar) * s;
-    flashQueue = [];
+    const secPerSubdiv = secPerBeat / s;
+    // Notes already handed to Web Audio keep playing as scheduled. From the next
+    // unscheduled moment on, snap to the new grid's next step (the grid is anchored
+    // to startTime, so it stays in phase with the beats). Waiting for the next
+    // beat, as this used to, made the change feel ignored for up to a full beat.
+    const from = Math.max(c.currentTime, nextNoteTime) - startTime;
+    const steps = Math.ceil(from / secPerSubdiv - 1e-6);
+    nextNoteTime = startTime + steps * secPerSubdiv;
+    totalBeats = steps % (beatsPerBar * s);
+    flashQueue = flashQueue.filter(f => f.time < nextNoteTime); // keep flashes for notes already scheduled
   }
 }
 function setTimeSignature(numerator, denominator) {
@@ -186,7 +192,8 @@ const CLICK_LOOKAHEAD = 0.12;
 // a click are separate things, so muting the click keeps the count.
 const voiceBuffers = {};   // number -> AudioBuffer
 let voiceEnabled = true;
-let voiceVolume = 1.0;   // relative to the click, 0..2 (Settings slider)
+let voiceVolume = 1.0;   // guide voice level, 0..2 - independent of the click volume slider
+const VOICE_BASE_GAIN = 6; // recordings peak near -6 dBFS; 6 = the old default (click volume 80% x5 x1.5)
 
 function scheduleVoice(time, num) {
   const buf = voiceBuffers[num];
@@ -195,9 +202,8 @@ function scheduleVoice(time, num) {
   const source = c.createBufferSource();
   source.buffer = buf;
   const gainNode = c.createGain();
-  // Rides the metronome volume slider like the clicks do; the recordings peak
-  // around -6 dBFS, so x1.5 puts the voice roughly level with a synth click.
-  gainNode.gain.value = volume * VOLUME_MULTIPLIER * 1.5 * voiceVolume;
+  // Own level (the Guide slider), deliberately NOT tied to the click volume.
+  gainNode.gain.value = VOICE_BASE_GAIN * voiceVolume;
   source.connect(gainNode);
   gainNode.connect(getMetronomeGain());
   source.start(time);
@@ -211,6 +217,7 @@ function hasVoice() { return Object.keys(voiceBuffers).length > 0; }
 function setVoiceEnabled(v) { voiceEnabled = !!v; }
 function getVoiceEnabled() { return voiceEnabled; }
 function setVoiceVolume(v) { voiceVolume = Math.max(0, v); }
+function getVoiceVolume() { return voiceVolume; }
 
 function clickCtxTime(ck) {
   return clickAnchorCtx + (ck.songT - clickAnchorSong) + clickOffset;
@@ -275,6 +282,21 @@ function reanchorClickSchedule(anchorCtxTime, anchorSongTime) {
 
 function setClickMuted(m) { clickMuted = !!m; }
 function getClickMuted() { return clickMuted; }
+/**
+ * Swap the click list for a new one on the SAME ctx<->song mapping, without
+ * restarting playback or the mapping: clicks due within the lookahead window were
+ * already handed to Web Audio, so they are marked done; everything after plays from
+ * the new list. Used when the Subdivision setting changes mid-song, so the change
+ * lands within ~150 ms with no doubled or dropped click.
+ */
+function replaceClickSchedule(clicks) {
+  if (!clickRunning) return;
+  const cutoff = getCtx().currentTime + CLICK_LOOKAHEAD + 0.03;
+  clickSchedule = clicks.slice().sort((a, b) => a.songT - b.songT);
+  clickScheduled = clickSchedule.map(ck => clickCtxTime(ck) < cutoff);
+  clickIdx = 0;
+}
+
 function setClickOffset(sec) { clickOffset = sec; }
 
 function stopClickSchedule() {
@@ -288,7 +310,7 @@ function stopClickSchedule() {
 
 function isClickScheduleActive() { return clickRunning; }
 
-export const Metronome = { start, stop, setBpm, getBpm, getSubdivision, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, setClickMuted, getClickMuted, setClickOffset, stopClickSchedule, isClickScheduleActive, setVoiceBuffers, hasVoice, setVoiceEnabled, getVoiceEnabled, setVoiceVolume };
+export const Metronome = { start, stop, setBpm, getBpm, getSubdivision, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, replaceClickSchedule, setClickMuted, getClickMuted, setClickOffset, stopClickSchedule, isClickScheduleActive, setVoiceBuffers, hasVoice, setVoiceEnabled, getVoiceEnabled, setVoiceVolume, getVoiceVolume };
 
 
 // ─── TAP TEMPO ───────────────────────────────────────────────

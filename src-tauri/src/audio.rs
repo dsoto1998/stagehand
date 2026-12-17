@@ -189,6 +189,19 @@ impl DecodeCache {
     }
 }
 
+/// A separated track ready to play: everything-but-guitar, the guitar stem, peaks of the full mix.
+pub struct PreparedStems {
+    pub(crate) rest: Arc<DecodedAudio>,
+    pub(crate) guitar: Arc<DecodedAudio>,
+    pub peaks: Vec<f32>,
+    pub duration: f64,
+}
+
+struct StemsMemo {
+    key: String,
+    prepared: PreparedStems,
+}
+
 // ── Public API types ─────────────────────────────────────────────────────────
 #[derive(Debug, Clone, Serialize)]
 pub struct LoadResult {
@@ -410,6 +423,13 @@ impl Source for StreamingSource {
 // ── RubberbandSource — used when pitch/speed ≠ default, or after background decode ──
 pub struct RubberbandSource {
     audio: Arc<DecodedAudio>,
+    /// Optional second stem mixed in live: output = audio + gain * guitar.
+    /// Used for guitar removal/blend (`audio` = everything but guitar).
+    guitar: Option<Arc<DecodedAudio>>,
+    guitar_gain: Arc<AtomicU32>,
+    /// Smoothed copy of the target gain; ramps toward it so moving the slider
+    /// doesn't click (zipper noise) on a loud stem.
+    gain_cur: f32,
     read_pos: usize,
 
     rb: Option<RbHandle>,
@@ -428,6 +448,8 @@ unsafe impl Send for RubberbandSource {}
 impl RubberbandSource {
     fn new(
         audio: Arc<DecodedAudio>,
+        guitar: Option<Arc<DecodedAudio>>,
+        guitar_gain: Arc<AtomicU32>,
         start_frame: usize,
         semitones: i32,
         cents: f64,
@@ -454,8 +476,12 @@ impl RubberbandSource {
             None
         };
 
+        let gain_cur = f32::from_bits(guitar_gain.load(Ordering::Relaxed));
         Self {
             audio,
+            guitar,
+            guitar_gain,
+            gain_cur,
             read_pos,
             rb,
             input_done: false,
@@ -465,6 +491,21 @@ impl RubberbandSource {
             frame_counter,
             ended,
             inside_loop_region: false,
+        }
+    }
+
+    /// One interleaved sample at `idx`, with the guitar stem mixed in when present.
+    #[inline]
+    fn sample_at(&mut self, idx: usize) -> f32 {
+        let base = self.audio.samples[idx];
+        match &self.guitar {
+            Some(g) => {
+                let target = f32::from_bits(self.guitar_gain.load(Ordering::Relaxed));
+                // one-pole ramp, ~8 ms time constant at 44.1 kHz stereo
+                self.gain_cur += (target - self.gain_cur) * 0.0015;
+                base + self.gain_cur * g.samples.get(idx).copied().unwrap_or(0.0)
+            }
+            None => base,
         }
     }
 
@@ -537,13 +578,13 @@ impl RubberbandSource {
                 let is_final = avail_frames <= required;
 
                 if feed_frames > 0 {
-                    let ch_bufs: Vec<Vec<f32>> = (0..ch)
-                        .map(|c| {
-                            (0..feed_frames)
-                                .map(|f| self.audio.samples[self.read_pos + f * ch + c])
-                                .collect()
-                        })
-                        .collect();
+                    let mut ch_bufs: Vec<Vec<f32>> = (0..ch).map(|_| Vec::with_capacity(feed_frames)).collect();
+                    for f in 0..feed_frames {
+                        for c in 0..ch {
+                            let v = self.sample_at(self.read_pos + f * ch + c);
+                            ch_bufs[c].push(v);
+                        }
+                    }
                     self.read_pos += feed_frames * ch;
                     // Track source position (not output frames) so position/fraction
                     // are correct at any playback speed.
@@ -612,7 +653,7 @@ impl Iterator for RubberbandSource {
                 self.handle_end();
                 if self.ended.load(Ordering::SeqCst) { return None; }
             }
-            let sample = self.audio.samples[self.read_pos];
+            let sample = self.sample_at(self.read_pos);
             self.read_pos += 1;
             if self.read_pos % ch == 0 {
                 self.frame_counter.fetch_add(1, Ordering::Relaxed);
@@ -629,15 +670,66 @@ impl Source for RubberbandSource {
     fn total_duration(&self) -> Option<Duration> { None }
 }
 
+// ── Gapless segue ─────────────────────────────────────────────────────────────
+/// The next song for a gapless segue (already decoded).
+pub struct QueuedTrack {
+    pub track_id: String,
+    pub(crate) audio: Arc<DecodedAudio>,
+    pub(crate) guitar: Option<Arc<DecodedAudio>>,
+    pub raw: Arc<[u8]>,
+    pub duration: f64,
+    pub guitar_level: Option<f32>,
+}
+
+/// Wraps the queued next song: on its first sample it runs `on_start` (switch
+/// the engine's track state); if cancelled before starting it yields nothing.
+struct SegueSource {
+    inner: RubberbandSource,
+    cancel: Arc<AtomicBool>,
+    on_start: Option<Box<dyn FnOnce() + Send>>,
+    dead: bool,
+}
+
+impl Iterator for SegueSource {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.dead { return None; }
+        if let Some(f) = self.on_start.take() {
+            if self.cancel.load(Ordering::SeqCst) { self.dead = true; return None; }
+            f();
+        }
+        self.inner.next()
+    }
+}
+
+impl Source for SegueSource {
+    fn current_frame_len(&self) -> Option<usize> { None }
+    fn channels(&self) -> u16 { self.inner.channels() }
+    fn sample_rate(&self) -> u32 { self.inner.sample_rate() }
+    fn total_duration(&self) -> Option<Duration> { None }
+}
+
 // ── AudioEngine ───────────────────────────────────────────────────────────────
 pub struct AudioEngine {
     _stream: SendStream,
     handle: OutputStreamHandle,
     sink: Arc<Mutex<Option<Sink>>>,
     // Raw compressed bytes — for streaming playback and Decoder reconstruction
-    raw_bytes: Mutex<Option<Arc<[u8]>>>,
+    raw_bytes: Arc<Mutex<Option<Arc<[u8]>>>>,
+    // Gapless segue: the next song appended to the sink behind the current one.
+    // Its cancel flag (a re-queue or seek drops it), and the track id announced
+    // by `playback_segued` once it actually starts playing.
+    queued_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    segued_flag: Arc<AtomicBool>,
+    segued_id: Arc<Mutex<Option<String>>>,
     // Fully decoded samples — populated by background decode thread after play starts
     pub(crate) decoded_slot: Arc<Mutex<Option<Arc<DecodedAudio>>>>,
+    // Separated guitar stem for the loaded track (stems mode), with its live mix gain
+    // (f32 bits). When set, `decoded_slot` holds everything-but-guitar.
+    guitar_slot: Arc<Mutex<Option<Arc<DecodedAudio>>>>,
+    guitar_gain: Arc<AtomicU32>,
+    // Last separated track's decode (see `memo_stems`)
+    stems_memo: Mutex<Option<StemsMemo>>,
     // Incremented on every new track load; background threads abort if stale
     decode_generation: Arc<AtomicU64>,
     duration_us: Arc<AtomicU64>,
@@ -684,6 +776,8 @@ impl AudioEngine {
         let ended = Arc::new(AtomicBool::new(false));
         let decoded_slot: Arc<Mutex<Option<Arc<DecodedAudio>>>> = Arc::new(Mutex::new(None));
         let decode_generation = Arc::new(AtomicU64::new(0));
+        let segued_flag = Arc::new(AtomicBool::new(false));
+        let segued_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         {
             let sink = sink_arc.clone();
@@ -693,8 +787,14 @@ impl AudioEngine {
             let sr_arc = audio_sr.clone();
             let ended_flag = ended.clone();
             let app_progress = app.clone();
+            let seg_flag = segued_flag.clone();
+            let seg_id = segued_id.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(16));
+                if seg_flag.swap(false, Ordering::SeqCst) {
+                    let id = seg_id.lock().take();
+                    let _ = app_progress.emit("playback_segued", serde_json::json!({ "track_id": id }));
+                }
                 if !playing.load(Ordering::Relaxed) { continue; }
 
                 let is_empty = sink.lock().as_ref().map_or(false, |s| s.empty());
@@ -725,8 +825,14 @@ impl AudioEngine {
             _stream: SendStream { _stream: stream },
             handle,
             sink: sink_arc,
-            raw_bytes: Mutex::new(None),
+            raw_bytes: Arc::new(Mutex::new(None)),
+            queued_cancel: Mutex::new(None),
+            segued_flag,
+            segued_id,
             decoded_slot,
+            guitar_slot: Arc::new(Mutex::new(None)),
+            guitar_gain: Arc::new(AtomicU32::new(0.3f32.to_bits())),
+            stems_memo: Mutex::new(None),
             decode_generation,
             duration_us,
             is_playing,
@@ -757,10 +863,76 @@ impl AudioEngine {
         self.load_impl(bytes, Some(peaks), Some(duration), Some(sample_rate), track_id)
     }
 
+    /// Heavy part of loading a separated track, done without holding the engine
+    /// lock: align lengths and compute waveform peaks of the full mix.
+    pub(crate) fn prepare_stems(rest: DecodedAudio, guitar: DecodedAudio) -> Result<PreparedStems, String> {
+        if rest.channels != guitar.channels || rest.sample_rate != guitar.sample_rate {
+            return Err("stem format mismatch".into());
+        }
+        let len = rest.samples.len().max(guitar.samples.len());
+        let (mut rest, mut guitar) = (rest, guitar);
+        rest.samples.resize(len, 0.0);
+        guitar.samples.resize(len, 0.0);
+        let ch = rest.channels as usize;
+        let mixed: Vec<f32> = rest.samples.iter().zip(&guitar.samples).map(|(a, b)| a + b).collect();
+        let peaks = compute_peaks(&mixed, ch, 600);
+        let duration = (len / ch.max(1)) as f64 / rest.sample_rate as f64;
+        Ok(PreparedStems { rest: Arc::new(rest), guitar: Arc::new(guitar), peaks, duration })
+    }
+
+    /// Reuse the last separated track's decode if `key` (paths + file mtimes) matches,
+    /// so replays and Perform pause/resume skip two FLAC decodes.
+    pub fn apply_stems_if_cached(&self, key: &str) -> Option<LoadResult> {
+        let memo = self.stems_memo.lock();
+        let m = memo.as_ref().filter(|m| m.key == key)?;
+        let prepared = PreparedStems {
+            rest: Arc::clone(&m.prepared.rest),
+            guitar: Arc::clone(&m.prepared.guitar),
+            peaks: m.prepared.peaks.clone(),
+            duration: m.prepared.duration,
+        };
+        drop(memo);
+        Some(self.apply_stems(prepared))
+    }
+
+    /// Make `prepared` the loaded track: `rest` is the main source, `guitar` is mixed
+    /// in at the live level (see `set_guitar_level`).
+    pub fn apply_stems(&self, prepared: PreparedStems) -> LoadResult {
+        let sr = prepared.rest.sample_rate;
+        let channels = prepared.rest.channels;
+        *self.raw_bytes.lock() = Some(Arc::from(Vec::<u8>::new())); // placeholder: decoded slot is always used
+        *self.decoded_slot.lock() = Some(Arc::clone(&prepared.rest));
+        *self.guitar_slot.lock() = Some(Arc::clone(&prepared.guitar));
+        self.decode_generation.fetch_add(1, Ordering::SeqCst);
+        self.duration_us.store((prepared.duration * 1_000_000.0) as u64, Ordering::SeqCst);
+        self.audio_sr.store(sr, Ordering::SeqCst);
+        self.audio_ch.store(channels as u32, Ordering::SeqCst);
+        LoadResult { duration: prepared.duration, sample_rate: sr, peaks: prepared.peaks }
+    }
+
+    /// Remember the most recent separated track (one entry: a pair is ~2x the song's PCM).
+    pub fn memo_stems(&self, key: String, prepared: &PreparedStems) {
+        *self.stems_memo.lock() = Some(StemsMemo {
+            key,
+            prepared: PreparedStems {
+                rest: Arc::clone(&prepared.rest),
+                guitar: Arc::clone(&prepared.guitar),
+                peaks: prepared.peaks.clone(),
+                duration: prepared.duration,
+            },
+        });
+    }
+
+    /// Live guitar level: 0.0 = guitar removed, 1.0 = original mix.
+    pub fn set_guitar_level(&self, level: f32) {
+        self.guitar_gain.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
     pub fn apply_prefetch_entry(&self, entry: &PrefetchEntry) -> LoadResult {
         // Prefetch has both raw bytes and decoded audio — seek works instantly
         *self.raw_bytes.lock() = Some(Arc::clone(&entry.raw_bytes));
         *self.decoded_slot.lock() = Some(Arc::clone(&entry.audio));
+        *self.guitar_slot.lock() = None;
         self.decode_generation.fetch_add(1, Ordering::SeqCst);
         self.duration_us.store((entry.duration * 1_000_000.0) as u64, Ordering::SeqCst);
         self.audio_sr.store(entry.audio.sample_rate, Ordering::SeqCst);
@@ -797,6 +969,7 @@ impl AudioEngine {
         // Store raw bytes; clear stale decoded audio
         *self.raw_bytes.lock() = Some(Arc::clone(&raw));
         *self.decoded_slot.lock() = None;
+        *self.guitar_slot.lock() = None;
         let gen = self.decode_generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.duration_us.store((duration * 1_000_000.0) as u64, Ordering::SeqCst);
         self.audio_sr.store(sample_rate, Ordering::SeqCst);
@@ -899,7 +1072,7 @@ impl AudioEngine {
             let sr = decoded.sample_rate;
             let start_frame = (offset_secs * sr as f64) as usize;
             let source = RubberbandSource::new(
-                decoded, start_frame, semitones, cents, speed,
+                decoded, self.guitar_slot.lock().clone(), self.guitar_gain.clone(), start_frame, semitones, cents, speed,
                 self.loop_state.clone(), self.frame_counter.clone(), self.ended.clone(),
             );
             let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
@@ -915,7 +1088,7 @@ impl AudioEngine {
                 log::info!("[stagehand] play source = rubberband(passthrough, decoded slot)");
                 let start_frame = (offset_secs * decoded.sample_rate as f64) as usize;
                 let source = RubberbandSource::new(
-                    decoded, start_frame, 0, 0.0, 1.0,
+                    decoded, self.guitar_slot.lock().clone(), self.guitar_gain.clone(), start_frame, 0, 0.0, 1.0,
                     self.loop_state.clone(), self.frame_counter.clone(), self.ended.clone(),
                 );
                 let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
@@ -942,7 +1115,7 @@ impl AudioEngine {
                         if let Some(decoded) = self.decoded_slot.lock().clone() {
                             let start_frame = (offset_secs * decoded.sample_rate as f64) as usize;
                             let source = RubberbandSource::new(
-                                decoded, start_frame, 0, 0.0, 1.0,
+                                decoded, self.guitar_slot.lock().clone(), self.guitar_gain.clone(), start_frame, 0, 0.0, 1.0,
                                 self.loop_state.clone(), self.frame_counter.clone(), self.ended.clone(),
                             );
                             let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
@@ -1025,6 +1198,71 @@ impl AudioEngine {
         self.is_playing.store(true, Ordering::SeqCst);
     }
 
+    /// Exact length (s) of what the current source plays: decoded frames / rate.
+    pub fn current_track_seconds(&self) -> f64 {
+        if let Some(d) = self.decoded_slot.lock().as_ref() {
+            let ch = d.channels.max(1) as usize;
+            if d.sample_rate > 0 { return (d.samples.len() / ch) as f64 / d.sample_rate as f64; }
+        }
+        self.duration_us.load(Ordering::Relaxed) as f64 / 1_000_000.0
+    }
+
+    /// Drop a previously queued next song (if it hasn't started yet).
+    pub fn cancel_queued(&self) {
+        if let Some(c) = self.queued_cancel.lock().take() { c.store(true, Ordering::SeqCst); }
+    }
+
+    /// Gapless segue: append `next` to the playing sink so it starts on the very
+    /// sample after the current song ends. When it starts, the engine's track state
+    /// (position, duration, decoded audio, stems) switches to it and
+    /// `playback_segued` is emitted. Returns the current song's exact length (s).
+    pub fn queue_next(&self, next: QueuedTrack, semitones: i32, cents: f64, speed: f64) -> Result<f64, String> {
+        self.cancel_queued();
+        let sink_guard = self.sink.lock();
+        let sink = sink_guard.as_ref().ok_or("not_playing")?;
+        if !self.is_playing.load(Ordering::SeqCst) { return Err("not_playing".into()); }
+
+        // Constructing a source stamps the shared counter/ended flag — put the
+        // current song's values back (it keeps counting on the audio thread).
+        let saved_frames = self.frame_counter.load(Ordering::SeqCst);
+        let saved_ended = self.ended.load(Ordering::SeqCst);
+        let inner = RubberbandSource::new(
+            Arc::clone(&next.audio), next.guitar.clone(), self.guitar_gain.clone(), 0, semitones, cents, speed,
+            self.loop_state.clone(), self.frame_counter.clone(), self.ended.clone(),
+        );
+        self.frame_counter.fetch_max(saved_frames, Ordering::SeqCst);
+        self.ended.store(saved_ended, Ordering::SeqCst);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (frame_counter, ended, duration_us, audio_sr, audio_ch) = (
+            self.frame_counter.clone(), self.ended.clone(), self.duration_us.clone(),
+            self.audio_sr.clone(), self.audio_ch.clone(),
+        );
+        let (decoded_slot, guitar_slot, raw_bytes, generation, guitar_gain) = (
+            self.decoded_slot.clone(), self.guitar_slot.clone(), self.raw_bytes.clone(),
+            self.decode_generation.clone(), self.guitar_gain.clone(),
+        );
+        let (seg_flag, seg_id) = (self.segued_flag.clone(), self.segued_id.clone());
+        let QueuedTrack { track_id, audio, guitar, raw, duration, guitar_level } = next;
+        *seg_id.lock() = Some(track_id);
+        let on_start: Box<dyn FnOnce() + Send> = Box::new(move || {
+            frame_counter.store(0, Ordering::SeqCst);
+            ended.store(false, Ordering::SeqCst);
+            duration_us.store((duration * 1_000_000.0) as u64, Ordering::SeqCst);
+            audio_sr.store(audio.sample_rate, Ordering::SeqCst);
+            audio_ch.store(audio.channels as u32, Ordering::SeqCst);
+            if let Some(l) = guitar_level { guitar_gain.store(l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+            *decoded_slot.lock() = Some(audio);
+            *guitar_slot.lock() = guitar;
+            *raw_bytes.lock() = Some(raw);
+            generation.fetch_add(1, Ordering::SeqCst);
+            seg_flag.store(true, Ordering::SeqCst);
+        });
+        sink.append(SegueSource { inner, cancel: Arc::clone(&cancel), on_start: Some(on_start), dead: false });
+        *self.queued_cancel.lock() = Some(cancel);
+        Ok(self.current_track_seconds())
+    }
+
     pub fn stop(&self) {
         self.ended.store(false, Ordering::SeqCst);
         self.stop_sink();
@@ -1083,6 +1321,7 @@ impl AudioEngine {
     }
 
     fn stop_sink(&self) {
+        if let Some(c) = self.queued_cancel.lock().take() { c.store(true, Ordering::SeqCst); }
         let mut guard = self.sink.lock();
         if let Some(sink) = guard.take() {
             sink.stop();
@@ -1099,6 +1338,16 @@ fn make_hint(bytes: &[u8]) -> symphonia::core::probe::Hint {
         hint.with_extension("m4a");
     }
     hint
+}
+
+/// Read and fully decode an audio file into a `DecodedAudio`.
+pub(crate) fn decode_file_audio(path: &str) -> Result<DecodedAudio, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
+    let (samples, channels, sample_rate) = decode_to_samples(bytes)?;
+    if channels == 0 || sample_rate == 0 {
+        return Err(format!("bad audio format in {path}"));
+    }
+    Ok(DecodedAudio { samples, channels, sample_rate })
 }
 
 /// Decode audio to interleaved f32 samples using Symphonia directly.
@@ -1214,6 +1463,102 @@ pub fn semitones_to_pitch_scale(semitones: i32, cents: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── guitar stem mixing ────────────────────────────────────────────────────
+
+    fn pcm(v: Vec<f32>) -> Arc<DecodedAudio> {
+        Arc::new(DecodedAudio { samples: v, channels: 2, sample_rate: 44100 })
+    }
+
+    // ── gapless segue source ──────────────────────────────────────────────────
+    fn segue_src(cancel: Arc<AtomicBool>, started: Arc<AtomicBool>) -> SegueSource {
+        let inner = RubberbandSource::new(
+            pcm(vec![0.5; 8]), None, Arc::new(AtomicU32::new(0f32.to_bits())), 0, 0, 0.0, 1.0,
+            LoopState::new(), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)),
+        );
+        let s2 = Arc::clone(&started);
+        SegueSource { inner, cancel, on_start: Some(Box::new(move || s2.store(true, Ordering::SeqCst))), dead: false }
+    }
+
+    #[test]
+    fn segue_source_switches_on_first_sample_and_plays_all() {
+        let started = Arc::new(AtomicBool::new(false));
+        let mut src = segue_src(Arc::new(AtomicBool::new(false)), Arc::clone(&started));
+        assert!(!started.load(Ordering::SeqCst));
+        let out: Vec<f32> = (&mut src).collect();
+        assert!(started.load(Ordering::SeqCst));
+        assert_eq!(out.len(), 8);
+        assert!(out.iter().all(|&x| (x - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn cancelled_segue_source_plays_nothing() {
+        let started = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut src = segue_src(cancel, Arc::clone(&started));
+        assert_eq!(src.next(), None);
+        assert_eq!(src.next(), None);
+        assert!(!started.load(Ordering::SeqCst));
+    }
+
+    /// Drain a 2000-frame source (rest 0.1, guitar 1.0); optionally move the level
+    /// after the first frame.
+    fn drain(gain: f32, level_after: Option<f32>) -> Vec<f32> {
+        let gain_arc = Arc::new(AtomicU32::new(gain.to_bits()));
+        let mut src = RubberbandSource::new(
+            pcm(vec![0.1; 4000]),
+            Some(pcm(vec![1.0; 4000])),
+            gain_arc.clone(), 0, 0, 0.0, 1.0,
+            LoopState::new(), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)),
+        );
+        let mut out = vec![src.next().unwrap(), src.next().unwrap()];
+        if let Some(l) = level_after { gain_arc.store(l.to_bits(), Ordering::Relaxed); }
+        while let Some(v) = src.next() { out.push(v); }
+        out
+    }
+
+    #[test]
+    fn guitar_gain_mixes_stem_into_rest() {
+        let full = drain(1.0, None);
+        assert!((full[0] - 1.1).abs() < 1e-6 && (full[3999] - 1.1).abs() < 1e-6);
+        let removed = drain(0.0, None);
+        assert!((removed[100] - 0.1).abs() < 1e-6); // rest only
+        let part = drain(0.3, None);
+        assert!((part[0] - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn guitar_gain_changes_live_and_ramps_without_a_step() {
+        let out = drain(0.0, Some(1.0));
+        assert!((out[0] - 0.1).abs() < 1e-6);
+        // no hard step: the first samples after the change are barely above rest...
+        assert!(out[2] < 0.2, "gain jumped: {}", out[2]);
+        // ...and the mix converges to rest + guitar
+        assert!((out[3999] - 1.1).abs() < 0.01, "did not converge: {}", out[3999]);
+        // monotonic rise
+        assert!(out.windows(2).all(|w| w[1] >= w[0] - 1e-6));
+    }
+
+    /// Real-data check, run manually: `STEMS_TEST_DIR=<dir with rest.flac + guitar.flac> cargo test stems_real -- --ignored`
+    #[test]
+    #[ignore]
+    fn stems_real_files_decode_and_mix() {
+        let dir = std::env::var("STEMS_TEST_DIR").expect("set STEMS_TEST_DIR");
+        let rest = decode_file_audio(&format!("{dir}/rest.flac")).unwrap();
+        let guitar = decode_file_audio(&format!("{dir}/guitar.flac")).unwrap();
+        assert_eq!(rest.channels, 2);
+        assert_eq!(rest.sample_rate, 44100);
+        assert!((rest.samples.len() as i64 - guitar.samples.len() as i64).abs() < 4096);
+        let src = RubberbandSource::new(
+            Arc::new(rest), Some(Arc::new(guitar)), Arc::new(AtomicU32::new(0.3f32.to_bits())),
+            0, 0, 0.0, 1.0,
+            LoopState::new(), Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)),
+        );
+        let out: Vec<f32> = src.take(44100 * 2 * 5).collect();
+        let rms = (out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32).sqrt();
+        assert!(rms > 0.01 && rms < 1.0, "unexpected rms {rms}");
+        println!("5s mix rms = {rms}");
+    }
 
     // ── DecodeCache ───────────────────────────────────────────────────────────
 

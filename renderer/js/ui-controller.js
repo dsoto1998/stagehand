@@ -3,14 +3,14 @@ import { formatTime, formatSize, matchShortcut as _matchShortcut, matchesQuery, 
 import { resume, getCtx, setMasterVolume } from './audio-engine.js';
 import { ICONS } from './icons.js';
 import * as LibraryManager from './library-manager.js';
-import { TrackPlayer, players } from './track-player.js';
+import { TrackPlayer, players, registerStems, unregisterStems, hasStems, getGuitarLevel, setGuitarLevel, DEFAULT_GUITAR_LEVEL } from './track-player.js';
 import { Metronome, TapTempo } from './metronome.js';
 import { VOICE_LANGUAGES, loadGuideVoice, getVoiceSettings, setVoiceSettings, defaultVoiceRoot } from './guide-voice.js';
 import { renderWaveform, buildWaveformLayers, renderPlayerWaveform } from './waveform.js';
 import * as ArtworkManager from './artwork-manager.js';
 import { listen, invoke, writeAudioFile, scanLibraryDir, convertFileSrc } from './tauri-api.js';
 import { initGuitarPanel } from './guitar-panel.js';
-import { initPerformPanel, markQueued, refreshPerformData, isPerforming, isPerformTrack, performToggle, performSeek, performResubdivide, disarmPerform } from './perform-panel.js';
+import { initPerformPanel, markQueued, markStemsQueued, refreshPerformData, isPerforming, isPerformEngaged, isPerformTrack, performToggle, performSeek, performResubdivide, disarmPerform } from './perform-panel.js';
 
 
 // ─── KEY CONSTANTS ────────────────────────────────────────────
@@ -801,6 +801,7 @@ function showMiniplayer(trackId) {
   }
   syncMiniplayerPlayBtn(true);
   resetSpeedSlider();
+  syncGuitarControl(trackId);
   const player = players[trackId];
   const totalStr = player && player.duration ? formatTime(player.duration) : '--:--';
   setTimeDisplay('0:00', totalStr);
@@ -888,6 +889,7 @@ function hideMiniplayer() {
   currentPlayProgress = 0;
   _lastFrac = 0; _lastMs = 0; _lastDuration = 0;
   setScrubFrac(0);
+  syncGuitarControl(null);
   document.getElementById('mp-loop-times').classList.add('hidden');
   document.getElementById('mp-loop-btn').classList.remove('loop-active');
   document.getElementById('mp-loop-region').classList.remove('loop-active');
@@ -1517,6 +1519,24 @@ async function loadLibrary() {
     // Sync manual order: ensure all playlists are represented
     const knownIds = new Set(playlistManualOrder);
     playlists.forEach(pl => { if (!knownIds.has(pl.id)) playlistManualOrder.push(pl.id); });
+    // Adopt stem sets that exist on disk but aren't on the track record yet (made by a
+    // batch run outside the app's queue).
+    try {
+      const onDisk = await invoke('stems_list');
+      for (const s of onDisk || []) {
+        const t = tracks.find(x => x.id === s.track_id);
+        if (t && t.stems?.status !== 'ready') {
+          t.stems = { status: 'ready', rest: s.rest, guitar: s.guitar, generatedAt: Date.now() };
+          LibraryManager.saveMeta({ id: t.id, stems: t.stems }).catch(() => {});
+        }
+      }
+    } catch (e) { console.warn('stems_list failed', e); }
+    // Tracks with a separated guitar stem play through the stems (see track-player.js)
+    tracks.forEach(t => {
+      if (t.stems?.status === 'ready' && t.stems.rest && t.stems.guitar) {
+        registerStems(t.id, t.stems, t.guitarLevel ?? DEFAULT_GUITAR_LEVEL);
+      }
+    });
     // Initialize players eagerly for all loaded tracks
     tracks.forEach(t => {
       if (!players[t.id]) {
@@ -1596,6 +1616,14 @@ async function handleRelocate(trackId) {
     return;
   }
   invoke('audio_cache_invalidate', { trackId }).catch(() => {}); // old file's decode is stale
+  if (track.stems) {
+    // Separated stems came from the old file - drop them; re-separate to get new ones.
+    invoke('stems_cancel', { trackId }).catch(() => {});
+    invoke('stems_delete', { trackId }).catch(() => {});
+    unregisterStems(trackId);
+    track.stems = null;
+    LibraryManager.saveMeta({ id: trackId, stems: null }).catch(() => {});
+  }
   track.filePath = newPath;
   track._missing = false;
   await LibraryManager.saveMeta({ id: trackId, filePath: newPath });
@@ -1618,6 +1646,48 @@ async function handleRelocate(trackId) {
   renderCurrentTab();
   notify('File relocated', 'success');
 }
+
+// ─── GUITAR LEVEL (separated stems) ───────────────────────────
+// Shown in the bottom player only for songs whose guitar stem has been separated.
+// 0% = guitar removed, 100% = original mix. Each song remembers its own level;
+// the default is 30%, and double-click resets to it.
+const mpGuitar    = document.getElementById('mp-guitar');
+const mpGuitarVal = document.getElementById('mp-guitar-val');
+const _guitarSaveTimers = new Map(); // trackId -> timer (per track, so a quick skip can't drop a save)
+
+function paintGuitarLevel(level) {
+  const pct = Math.round(level * 100);
+  mpGuitar.value = String(pct);
+  mpGuitarVal.textContent = pct + '%';
+  mpGuitarVal.classList.toggle('guitar-active', pct !== Math.round(DEFAULT_GUITAR_LEVEL * 100));
+  updateRangeFill(mpGuitar);
+}
+
+function syncGuitarControl(trackId) {
+  const group = document.getElementById('mp-guitar-group');
+  const show = !!trackId && hasStems(trackId);
+  group.classList.toggle('hidden', !show);
+  if (show) paintGuitarLevel(getGuitarLevel(trackId));
+}
+
+function applyGuitarLevel(level, { persist }) {
+  const id = currentPlayingId;
+  if (!id || !hasStems(id)) return;
+  paintGuitarLevel(level);
+  setGuitarLevel(id, level);
+  const t = tracks.find(x => x.id === id);
+  if (t) t.guitarLevel = level;
+  if (persist) {
+    clearTimeout(_guitarSaveTimers.get(id));
+    _guitarSaveTimers.set(id, setTimeout(() => {
+      _guitarSaveTimers.delete(id);
+      LibraryManager.saveMeta({ id, guitarLevel: level }).catch(e => console.warn('saveMeta guitarLevel failed', e));
+    }, 300));
+  }
+}
+
+mpGuitar.addEventListener('input', () => applyGuitarLevel(parseInt(mpGuitar.value, 10) / 100, { persist: true }));
+mpGuitar.addEventListener('dblclick', () => applyGuitarLevel(DEFAULT_GUITAR_LEVEL, { persist: true }));
 
 // ─── PLAY TRACK ───────────────────────────────────────────────
 async function playTrack(id, fromPlaylistId, slotIdx) {
@@ -1716,6 +1786,7 @@ async function firePrefetch(currentId) {
   if (!next?.track) return;
   const t = next.track;
   if (!t.filePath) return;
+  if (hasStems(t.id)) return; // stems tracks play from their stem files, not the original
   console.log(`[stagehand] prefetch: queuing "${t.name}"`);
   try {
     console.time(`[stagehand] prefetch:decode "${t.name}"`);
@@ -1735,6 +1806,13 @@ async function firePrefetch(currentId) {
 }
 
 // ─── ARTWORK HELPERS ──────────────────────────────────────────
+/** Small guitar icon next to a song's name once its guitar stem has been separated. */
+function stemsBadge(track) {
+  return track.stems?.status === 'ready'
+    ? `<span class="row-stems-badge" title="Guitar stem separated - guitar level slider available">${ICONS.guitar}</span>`
+    : '';
+}
+
 function buildArtThumb(track) {
   const div = document.createElement('div');
   div.className = 'row-art';
@@ -1807,6 +1885,7 @@ function buildTrackRow(track) {
     <div class="row-name-col">
       <button class="row-chord-btn${!!(track.chordPdf || track.chordPro) ? ' has-chart' : ''}" data-chord-id="${escHtml(track.id)}" title="Chord chart" aria-label="Chord chart">${ICONS.chord}</button>
       <div class="row-name">${escHtml(track.name)}</div>
+      ${stemsBadge(track)}
       ${missingBadge}
     </div>
     <div class="row-artist">${escHtml(artist)}</div>
@@ -2006,6 +2085,7 @@ function buildArtistDrillTrackRow(track) {
     </div>
     <div class="row-info">
       <div class="row-name">${escHtml(track.name)}</div>
+      ${stemsBadge(track)}
     </div>
     <div class="row-key">${escHtml(origKey2)}</div>
     <div class="row-bpm">${track.bpm ? escHtml(String(track.bpm)) : ''}</div>
@@ -2797,6 +2877,7 @@ function buildPlaylistTrackRow(slot, idx, pl) {
     <div class="row-name-col">
       <button class="row-chord-btn${!!(track.chordPdf || track.chordPro) ? ' has-chart' : ''}" data-chord-id="${escHtml(track.id)}" title="Chord chart" aria-label="Chord chart">${ICONS.chord}</button>
       <div class="row-name">${escHtml(track.name)}</div>
+      ${stemsBadge(track)}
     </div>
     <div class="row-artist">${escHtml(artist)}</div>
     <div class="row-album">${escHtml(albumLabel)}</div>
@@ -3285,6 +3366,9 @@ async function deleteTrackById(trackId) {
   if (currentPlayingId === trackId) hideMiniplayer();
   delete players[trackId];
   invoke('audio_cache_invalidate', { trackId }).catch(() => {});
+  invoke('stems_cancel', { trackId }).catch(() => {}); // stop an in-flight separation from re-creating the files
+  invoke('stems_delete', { trackId }).catch(() => {}); // separated guitar stems are large
+  unregisterStems(trackId);
   await LibraryManager.remove(trackId);
   tracks = tracks.filter(t => t.id !== trackId);
   renderCurrentTab();
@@ -4130,6 +4214,17 @@ initPerformPanel({
   },
   onPerformStopped: () => { syncMiniplayerPlayBtn(false); renderCurrentTab(); syncMetroLock(); },
   onClickTrackReady: () => { renderCurrentTab(); },
+  onStemsReady: (id, paths) => {
+    const t = tracks.find(x => x.id === id);
+    registerStems(id, paths, t?.guitarLevel ?? DEFAULT_GUITAR_LEVEL);
+    // The engine still holds the plain file if this song is loaded: force a reload on
+    // next play so the stems take over (a song that is playing right now keeps going).
+    const p = players[id];
+    if (p && !p.isPlaying) { p._loaded = false; if (currentRustTrackId === id) currentRustTrackId = null; }
+    if (currentPlayingId === id) syncGuitarControl(id);
+    renderCurrentTab();
+    refreshPerformData();
+  },
 });
 
 
@@ -4606,6 +4701,8 @@ function showCtxMenu(e, trackId, plContext = null) {
   // "Create Click Track" → "Regenerate" once a track already has one
   const cct = ctxMenu.querySelector('[data-action="create-click-track"]');
   if (cct) cct.textContent = _t?.clickTrack?.status === 'ready' ? 'Regenerate Click Track' : 'Create Click Track';
+  const sst = ctxMenu.querySelector('[data-action="separate-stems"]');
+  if (sst) sst.textContent = _t?.stems?.status === 'ready' ? 'Re-separate Guitar Stem' : 'Separate Guitar Stem';
   const x = Math.min(e.clientX, window.innerWidth - 160);
   const y = Math.min(e.clientY, window.innerHeight - 160);
   ctxMenu.style.left = x + 'px';
@@ -4648,6 +4745,21 @@ ctxMenu.addEventListener('click', e => {
     if (queued.length) {
       markQueued(queued);
       notify(`Queued ${queued.length} click track${queued.length > 1 ? 's' : ''} for analysis`, 'ok');
+    }
+  } else if (action === 'separate-stems') {
+    const ids = selectedIds.size > 0 ? [...selectedIds] : [ctxMenuTrackId];
+    const queued = [];
+    for (const id of ids) {
+      const t = tracks.find(x => x.id === id);
+      if (!t || !t.filePath) continue;
+      invoke('stems_enqueue', { trackId: id, path: t.filePath }).catch(err => {
+        notify('Could not queue stem separation: ' + (err?.message || err), 'error');
+      });
+      queued.push(id);
+    }
+    if (queued.length) {
+      markStemsQueued(queued);
+      notify(`Queued ${queued.length} song${queued.length > 1 ? 's' : ''} for guitar separation`, 'ok');
     }
   } else if (action === 'rename') {
     startRenameById(ctxMenuTrackId);
@@ -4724,6 +4836,9 @@ async function deleteSelectedTracks(ids) {
     if (currentPlayingId === id) hideMiniplayer();
     delete players[id];
     invoke('audio_cache_invalidate', { trackId: id }).catch(() => {});
+    invoke('stems_cancel', { trackId: id }).catch(() => {});
+    invoke('stems_delete', { trackId: id }).catch(() => {});
+    unregisterStems(id);
     await LibraryManager.remove(id);
     tracks = tracks.filter(t => t.id !== id);
     selectedIds.delete(id);
@@ -4951,24 +5066,32 @@ async function initGuideVoice() {
   syncVoiceBtn();
   const level = parseInt(localStorage.getItem('guideVoiceLevel') || '100', 10);
   Metronome.setVoiceVolume(level / 100);
+  // Two sliders drive the same level: the metronome panel (quick access, independent
+  // of the click volume) and Settings > Audio > Count-off Voice.
+  const panelLevel = document.getElementById('mm-voice-vol');
+  const settingsLevel = document.getElementById('sp-voice-level');
+  const applyLevel = (v) => {
+    v = Math.max(0, Math.min(200, parseInt(v, 10) || 0));
+    Metronome.setVoiceVolume(v / 100);
+    localStorage.setItem('guideVoiceLevel', String(v));
+    panelLevel.value = settingsLevel.value = String(v);
+    updateRangeFill(panelLevel);
+    updateRangeFill(settingsLevel);
+  };
+  applyLevel(level);
+  panelLevel.addEventListener('input', () => applyLevel(panelLevel.value));
+  panelLevel.addEventListener('dblclick', () => applyLevel(100));
+  settingsLevel.addEventListener('input', () => applyLevel(settingsLevel.value));
 
   const { root, lang } = getVoiceSettings();
   const rootInput = document.getElementById('sp-voice-root');
   const langSel = document.getElementById('sp-voice-lang');
-  const levelInput = document.getElementById('sp-voice-level');
   rootInput.value = root || await defaultVoiceRoot();
   langSel.innerHTML = VOICE_LANGUAGES.map(l => `<option value="${l}">${l === 'Portugese' ? 'Portuguese' : l}</option>`).join('');
   langSel.value = lang;
-  levelInput.value = level;
-  updateRangeFill(levelInput);
 
   rootInput.addEventListener('change', () => { setVoiceSettings({ root: rootInput.value.trim() }); reloadGuideVoice(); });
   langSel.addEventListener('change', () => { setVoiceSettings({ lang: langSel.value }); reloadGuideVoice(); });
-  levelInput.addEventListener('input', () => {
-    Metronome.setVoiceVolume(levelInput.value / 100);
-    localStorage.setItem('guideVoiceLevel', levelInput.value);
-    updateRangeFill(levelInput);
-  });
   await reloadGuideVoice();
 }
 initGuideVoice();
@@ -5226,6 +5349,7 @@ document.getElementById('mp-loop-btn').addEventListener('click', () => {
   listen('playback_ended', () => {
     const player = players[currentPlayingId];
     if (player) { player.isPlaying = false; player.pauseOffset = 0; player._paused = false; }
+    if (isPerformEngaged()) return; // Perform is handing off into a segue's next song
     if (isPerformTrack(currentPlayingId)) { syncMiniplayerPlayBtn(false); return; } // Perform songs don't auto-advance
     const next = getAutoNextTrack(currentPlayingId);
     if (next) {

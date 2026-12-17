@@ -8,6 +8,8 @@ import {
   applySubdivision,
   applyCountVoice,
   normalizeMeters,
+  buildSegueEntrySchedule,
+  openingNumerator,
   meterAt,
 } from '../renderer/js/click-utils.js';
 
@@ -437,5 +439,57 @@ describe('applyCountVoice 3/4', () => {
   it('counts "1 2 3 1 2 3"', () => {
     const cs = Array.from({ length: 6 }, (_, i) => ({ songT: i * 0.5, accent: false, countOff: true }));
     expect(applyCountVoice(cs, 3).map(c => c.voice)).toEqual([1, 2, 3, 1, 2, 3]);
+  });
+});
+
+describe('segue', () => {
+  const grid = (n, t0 = 1, dt = 0.5) => Array.from({ length: n }, (_, i) => ({ t: t0 + i * dt, pos: 1 }));
+
+  it('turns the last two bars into the next song\'s count-in', () => {
+    const { clicks, segueBeatOne } = buildClickSchedule({ beats: grid(20), numerator: 4, anchorT: 1 }, { segueNumerator: 4 });
+    const tail = clicks.slice(-8);
+    expect(tail.every(c => c.countOff)).toBe(true);
+    expect(tail.map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+    expect(tail.filter(c => c.accent).map(c => c.songT)).toEqual([7, 9]);
+    expect(segueBeatOne).toBeCloseTo(11, 6);
+  });
+
+  it('a last click at the end of the recording becomes the next beat one', () => {
+    // beats 1.0 .. 10.5, recording ends at 10.52
+    const { clicks, segueBeatOne } = buildClickSchedule({ beats: grid(20), numerator: 4, anchorT: 1 }, { segueNumerator: 4, songDuration: 10.52 });
+    expect(segueBeatOne).toBeCloseTo(10.5, 6);
+    expect(clicks[clicks.length - 1].songT).toBeCloseTo(10, 6);
+    expect(clicks.slice(-8).map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+  });
+
+  it('an exact segueBeatOne cuts the ending there', () => {
+    const { clicks, segueBeatOne } = buildClickSchedule({ beats: grid(20), numerator: 4, anchorT: 1 }, { segueNumerator: 4, segueBeatOne: 10.02 });
+    expect(segueBeatOne).toBe(10.02);
+    expect(clicks[clicks.length - 1].songT).toBeCloseTo(9.5, 6);
+    expect(clicks.slice(-8).map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+  });
+
+  it('counts in the next song\'s meter', () => {
+    const { clicks } = buildClickSchedule({ beats: grid(24), numerator: 4, anchorT: 1 }, { segueNumerator: 6 });
+    expect(clicks.slice(-12).map(c => c.voice ?? null)).toEqual([1, null, null, 2, null, null, 1, 2, 3, 4, 5, 6]);
+  });
+
+  it('without a segue the ending is untouched', () => {
+    const { clicks, segueBeatOne } = buildClickSchedule({ beats: grid(20), numerator: 4, anchorT: 1 });
+    expect(clicks.slice(-8).some(c => c.countOff)).toBe(false);
+    expect(segueBeatOne).toBe(null);
+  });
+
+  it('entry schedule starts on beat one with no count-off', () => {
+    const s = buildSegueEntrySchedule({ beats: grid(20, 0.2), numerator: 4, anchorT: 2.2 });
+    expect(s.clicks[0].songT).toBeCloseTo(2.2, 6);
+    expect(s.clicks[0].accent).toBe(true);
+    expect(s.clicks.some(c => c.countOff || c.voice)).toBe(false);
+    expect(s.firstClickSongTime).toBeCloseTo(2.2, 6);
+  });
+
+  it('openingNumerator reads the meter at beat one', () => {
+    expect(openingNumerator({ beats: grid(20), numerator: 6 })).toBe(6);
+    expect(openingNumerator({ beats: grid(20), numerator: 4, meters: [[0, 3]] })).toBe(3);
   });
 });
