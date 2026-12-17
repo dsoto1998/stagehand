@@ -7,6 +7,8 @@ import {
   applyTempoChangeCountOffs,
   applySubdivision,
   applyCountVoice,
+  normalizeMeters,
+  meterAt,
 } from '../renderer/js/click-utils.js';
 
 /**
@@ -366,5 +368,74 @@ describe('buildClickSchedule count voice', () => {
     const song = clicks.filter(c => c.songT >= 1);
     expect(song.slice(8, 12).map(c => c.voice)).toEqual([1, 2, 3, 4]);
     expect(clicks.filter(c => c.songT < 1).map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+  });
+});
+
+describe('meters', () => {
+  const grid = (n, t0 = 1, dt = 0.5) => Array.from({ length: n }, (_, i) => ({ t: t0 + i * dt, pos: 1 }));
+
+  it('normalizeMeters accepts arrays and objects, sorts, drops junk', () => {
+    expect(normalizeMeters([[10, 6], { t: 0, numerator: 4 }, [5, 0]])).toEqual([{ t: 0, n: 4 }, { t: 10, n: 6 }]);
+    expect(normalizeMeters(undefined)).toBe(null);
+    expect(normalizeMeters([])).toBe(null);
+  });
+
+  it('meterAt picks the meter in effect', () => {
+    const m = normalizeMeters([[0, 4], [10, 6]]);
+    expect(meterAt(m, 9.9)).toBe(4);
+    expect(meterAt(m, 10)).toBe(6);
+    expect(meterAt(null, 3, 5)).toBe(5);
+  });
+
+  it('restarts bars at a meter change', () => {
+    const beats = grid(14); // 1.0 .. 7.5
+    const { clicks } = buildClickSchedule({ beats, numerator: 4, meters: [[0, 4], [3.0, 6]] });
+    const song = clicks.filter(c => c.songT >= 1);
+    // 4/4 from 1.0: accents at 1.0, 3.0 is the change -> 6/8 from 3.0: 3.0, 6.0
+    expect(song.filter(c => c.accent).map(c => c.songT)).toEqual([1, 3, 6]);
+  });
+
+  it('accents and voices a count-in in the meter it counts into', () => {
+    const beats = grid(30);
+    for (let i = 8; i < 20; i++) beats[i].countIn = true; // 12 beats into t=11
+    const { clicks } = buildClickSchedule({ beats, numerator: 4, meters: [[0, 4], [11, 6]] });
+    const run = clicks.filter(c => c.songT >= 5 && c.songT < 11);
+    expect(run.map(c => c.voice ?? null)).toEqual([1, null, null, 2, null, null, 1, 2, 3, 4, 5, 6]);
+    expect(run.filter(c => c.accent).map(c => c.songT)).toEqual([5, 8]);
+    const after = clicks.filter(c => c.songT >= 11);
+    expect(after.filter(c => c.accent).map(c => c.songT)).toEqual([11, 14]);
+  });
+
+  it('opening count-off uses the meter at beat one', () => {
+    const beats = grid(12);
+    const { clicks, countOffCount } = buildClickSchedule({ beats, numerator: 4, meters: [[0, 3]] });
+    expect(countOffCount).toBe(6);
+    expect(clicks.filter(c => c.songT < 1).map(c => c.voice)).toEqual([1, 2, 3, 1, 2, 3]);
+  });
+
+  it('leaves songs without meters unchanged', () => {
+    const beats = grid(12);
+    const a = buildClickSchedule({ beats, numerator: 4 });
+    const b = buildClickSchedule({ beats, numerator: 4, meters: undefined });
+    expect(b).toEqual(a);
+  });
+});
+
+describe('silentBefore', () => {
+  it('drops clicks before it and starts the song without pre-roll', () => {
+    const beats = Array.from({ length: 20 }, (_, i) => ({ t: 10 + i * 0.5, pos: 1 }));
+    const { clicks, firstClickSongTime, songStartDelay } = buildClickSchedule({ beats, numerator: 4, anchorT: 10, silentBefore: 6 });
+    expect(clicks[0].songT).toBeCloseTo(6, 6);
+    expect(clicks.filter(c => c.songT < 10).length).toBe(8);
+    expect(clicks.filter(c => c.songT < 10).map(c => c.voice ?? null)).toEqual([1, null, 2, null, 1, 2, 3, 4]);
+    expect(firstClickSongTime).toBe(0);
+    expect(songStartDelay).toBe(0);
+  });
+});
+
+describe('applyCountVoice 3/4', () => {
+  it('counts "1 2 3 1 2 3"', () => {
+    const cs = Array.from({ length: 6 }, (_, i) => ({ songT: i * 0.5, accent: false, countOff: true }));
+    expect(applyCountVoice(cs, 3).map(c => c.voice)).toEqual([1, 2, 3, 1, 2, 3]);
   });
 });

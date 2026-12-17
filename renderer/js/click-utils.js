@@ -44,6 +44,32 @@ export function openingInterval(beats, window = 4) {
   return median(diffs);
 }
 
+/**
+ * Normalise descriptor `meters` ([[t, n]] or [{t, numerator}]) into a sorted
+ * [{t, n}] list, or null when absent/invalid.
+ */
+export function normalizeMeters(meters) {
+  if (!Array.isArray(meters)) return null;
+  const out = [];
+  for (const m of meters) {
+    const t = Array.isArray(m) ? m[0] : m?.t;
+    const n = Math.round(Array.isArray(m) ? m[1] : (m?.numerator ?? m?.n));
+    if (Number.isFinite(t) && n >= 1 && n <= 12) out.push({ t, n });
+  }
+  if (!out.length) return null;
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** Beats per bar in effect at song time `t` (a change at t counts from t). */
+export function meterAt(meters, t, fallback = 4) {
+  let n = fallback;
+  if (!meters) return n;
+  for (const m of meters) {
+    if (m.t <= t + 0.02) n = m.n; else break;
+  }
+  return n;
+}
+
 /** Index of the beat in `beats` whose time is closest to `t`. */
 function nearestBeatIndex(beats, t) {
   let bestIdx = 0;
@@ -136,6 +162,14 @@ export function applyTempoChangeCountOffs(clicks, beats, segments, numerator, op
  *   grows automatically if beat 1 sits further into the file than that reaches
  * @param opts.anchorOverrideSec  manual override (seconds, song timeline) for
  *   where "beat 1" really is — wins over everything else, incl. descriptor.anchorT.
+ *
+ * Optional descriptor fields (hand-made tempo maps):
+ *   `meters` [[t, n]] — time-signature changes. Bars restart at each change, a
+ *     count-in run is accented and voiced in the meter it counts into (a 6/8
+ *     count says "1 . . 2 . . 1 2 3 4 5 6"), and the beat a count-in lands on is
+ *     always beat one.
+ *   `silentBefore` (seconds) — no click at all before this song time (the
+ *     count-off starts there instead of reaching back to the file start).
  * @returns {{
  *   interval0: number,            // seconds between count-off clicks
  *   countOffCount: number,        // number of count-off clicks
@@ -150,7 +184,8 @@ export function buildClickSchedule(descriptor, opts = {}) {
   if (beats.length < 2) {
     return { interval0: 0.5, countOffCount: 0, firstClickSongTime: 0, songStartDelay: 0, clicks: [] };
   }
-  const numerator = descriptor.numerator || deriveNumerator(beats.map(b => b.pos));
+  const baseNumerator = descriptor.numerator || deriveNumerator(beats.map(b => b.pos));
+  const meters = normalizeMeters(descriptor.meters);
 
   // Anchor priority: explicit manual marker > sidecar's energy-confidence guess
   // > BeatNet's own first true downbeat > first detected beat at all. Anchoring
@@ -164,6 +199,8 @@ export function buildClickSchedule(descriptor, opts = {}) {
     : hasAutoAnchor ? descriptor.anchorT
     : firstDownbeatIdx >= 0 ? beats[firstDownbeatIdx].t
     : beats[0].t;
+  // Count-off (and, without `meters`, the whole song) uses the meter at beat one.
+  const numerator = meterAt(meters, beat1, baseNumerator);
 
   // Accent (the loud "beat one" click) is keyed off *index* distance from the
   // resolved anchor, not raw time division — a fixed interval extrapolated
@@ -208,10 +245,13 @@ export function buildClickSchedule(descriptor, opts = {}) {
   // A beat flagged `countIn` in the descriptor is a hand-placed count-in inside
   // the song (e.g. after a free break) — treat it like count-off so the guide
   // voice counts it.
+  const songClicks = [];
   beats.forEach((b, i) => {
     if (i < anchorIdx) return;
-    clicks.push({ songT: b.t, accent: isAccentIdx(i), countOff: !!b.countIn });
+    songClicks.push({ songT: b.t, accent: isAccentIdx(i), countOff: !!b.countIn });
   });
+  if (meters) applyMeterAccents(songClicks, meters, baseNumerator);
+  clicks.push(...songClicks);
 
   // Mid-song tempo changes get their own count-off in the new tempo, replacing
   // the old-tempo clicks that led into them (see applyTempoChangeCountOffs).
@@ -222,13 +262,55 @@ export function buildClickSchedule(descriptor, opts = {}) {
         { bars: opts.tempoChangeCountOffBars ?? 1 },
       );
 
+  // silentBefore: drop every click before it. The song then starts right away
+  // (no pre-roll) — the remaining clicks keep their song-timeline positions.
+  const silentBefore = Number.isFinite(descriptor.silentBefore) && descriptor.silentBefore > 0
+    ? descriptor.silentBefore : 0;
+  const audible = silentBefore
+    ? withCountOffs.filter(c => c.songT >= silentBefore - 1e-3)
+    : withCountOffs;
+  const firstT = silentBefore ? Math.max(0, firstClickSongTime) : firstClickSongTime;
+
+  const meterFor = meters ? t => meterAt(meters, t, baseNumerator) : null;
   return {
     interval0,
     countOffCount,
-    firstClickSongTime,
-    songStartDelay: countOffCount * interval0,
-    clicks: applyCountVoice(withCountOffs, numerator),
+    firstClickSongTime: firstT,
+    songStartDelay: silentBefore ? Math.max(0, -firstT) : countOffCount * interval0,
+    clicks: applyCountVoice(audible, numerator, 7, meterFor),
   };
+}
+
+/**
+ * Re-accent song clicks by time signature (in place). Bars restart at each
+ * meter change and on the first beat after a count-in run (a count-in always
+ * lands on beat one). Count-in runs themselves are accented counting back from
+ * their end, in the meter they count into.
+ */
+export function applyMeterAccents(clicks, meters, fallback = 4) {
+  let n = meterAt(meters, clicks[0]?.songT ?? 0, fallback);
+  let mi = meters.findIndex(m => m.t > (clicks[0]?.songT ?? 0) + 0.02);
+  if (mi < 0) mi = meters.length;
+  let k = 0;
+  let i = 0;
+  while (i < clicks.length) {
+    const c = clicks[i];
+    if (c.countOff) {
+      let j = i;
+      while (j < clicks.length && clicks[j].countOff) j++;
+      const target = j < clicks.length ? clicks[j].songT : clicks[j - 1].songT + 1e-3;
+      const rn = meterAt(meters, target, fallback);
+      for (let q = i; q < j; q++) clicks[q].accent = (j - q) % rn === 0;
+      k = 0; // the beat after a count-in is beat one
+      i = j;
+      continue;
+    }
+    while (mi < meters.length && meters[mi].t <= c.songT + 0.02) { n = meters[mi].n; k = 0; mi++; }
+    c.accent = k % n === 0;
+    k++;
+    i++;
+  }
+  return clicks;
 }
 
 /**
@@ -241,20 +323,25 @@ export function buildClickSchedule(descriptor, opts = {}) {
  * opening count-off, a tempo-change count-off, or descriptor `countIn` beats.
  * Returns new click objects; voiced ones carry `voice: <number to say>`.
  * Numbers above `maxVoice` (no recording for them) are left silent.
+ * In 3/4 (or 2/4) both bars are counted on every beat: "1 2 3 1 2 3".
  *
  * @param clicks     chronological [{songT, accent, countOff}]
  * @param numerator  beats per bar
+ * @param meterFor   optional (songT) => beats per bar; a run is counted in the
+ *                   meter at the click right after it (the bar it counts into)
  */
-export function applyCountVoice(clicks, numerator, maxVoice = 7) {
-  const n = Math.max(1, Math.round(numerator) || 4);
+export function applyCountVoice(clicks, numerator, maxVoice = 7, meterFor = null) {
+  const base = Math.max(1, Math.round(numerator) || 4);
   const out = clicks.map(c => ({ ...c }));
-  const halfBeat = Math.ceil(n / 2) + 1; // where "2" falls in the half-time bar
   let i = 0;
   while (i < out.length) {
     if (!out[i].countOff) { i++; continue; }
     let j = i;
     while (j < out.length && out[j].countOff) j++;
     const len = j - i; // run is out[i .. j-1]
+    const target = j < out.length ? out[j].songT : out[j - 1].songT + 1e-3;
+    const n = meterFor ? Math.max(1, Math.round(meterFor(target)) || base) : base;
+    const halfBeat = Math.ceil(n / 2) + 1; // where "2" falls in the half-time bar
     // Every-beat bar: the last n clicks of the run (or fewer, aligned to the end).
     const lastBar = Math.min(n, len);
     for (let k = 0; k < lastBar; k++) {
@@ -264,8 +351,12 @@ export function applyCountVoice(clicks, numerator, maxVoice = 7) {
     // Half-time bar: the n clicks before that, only if the run has them all.
     if (len >= 2 * n) {
       const start = j - 2 * n;
-      out[start].voice = 1;
-      if (halfBeat <= n && 2 <= maxVoice) out[start + halfBeat - 1].voice = 2;
+      if (n <= 3) {
+        for (let k = 0; k < n; k++) if (k + 1 <= maxVoice) out[start + k].voice = k + 1;
+      } else {
+        out[start].voice = 1;
+        if (halfBeat <= n && 2 <= maxVoice) out[start + halfBeat - 1].voice = 2;
+      }
     }
     i = j;
   }
