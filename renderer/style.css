@@ -4040,7 +4040,9 @@ html, body { font-size: 15px; }
 .panel-title, .nav-section-label, .sp-section-label, .section-hdr-label,
 .ctrl-label, .lib-sort-btn, .lib-col-key-label, .lib-col-bpm-label,
 .lib-col-timesig-label, .lib-col-xpose-label, .pl-col-label,
-.gp-card-hdr, .gp-label, .gp-preset-hdr {
+.gp-card-hdr, .gp-label, .gp-preset-hdr,
+.sp-tab, .sp-shortcut-group, .gp-advanced-hdr,
+.album-section-header-name, .pl-list-header-title, .pl-detail-date-label {
   text-transform: none;
   letter-spacing: 0;
 }
