@@ -2,6 +2,7 @@ pub mod audio;
 pub mod click_track;
 pub mod commands;
 pub mod live_input;
+pub mod midi_out;
 pub mod stems;
 pub mod vst_host;
 
@@ -59,6 +60,7 @@ pub fn run() {
             app.manage(LiveInputState(Arc::new(Mutex::new(LiveInputEngine::new(vst_chain)))));
             app.manage(ClickTrackState(ClickJobQueue::new(app.handle().clone())));
             app.manage(StemsState(StemJobQueue::new(app.handle().clone())));
+            app.manage(midi_out::MidiOutState(midi_out::MidiOut::new()));
 
             for code in [
                 Code::MediaPlayPause,
@@ -129,6 +131,12 @@ pub fn run() {
             commands::audio_load_stems,
             commands::audio_queue_next,
             commands::audio_set_guitar_level,
+            commands::midi_out_list,
+            commands::midi_out_open,
+            commands::midi_clock_start,
+            commands::midi_clock_replace,
+            commands::midi_clock_reanchor,
+            commands::midi_clock_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

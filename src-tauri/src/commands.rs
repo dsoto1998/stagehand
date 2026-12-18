@@ -1025,3 +1025,43 @@ pub fn log_js(level: String, message: String) {
         _ => log::info!(target: "webview", "{msg}"),
     }
 }
+
+// ─── MIDI Out ────────────────────────────────────────────────
+
+use crate::midi_out::{MidiOut, MidiOutState};
+
+/// Names of the MIDI output ports Windows currently offers.
+#[tauri::command]
+pub fn midi_out_list() -> Result<Vec<String>, String> {
+    MidiOut::ports()
+}
+
+/// Open a MIDI output port by name ("" closes the current one).
+#[tauri::command]
+pub fn midi_out_open(state: State<'_, MidiOutState>, name: String) -> Result<(), String> {
+    state.0.open(&name)
+}
+
+/// Start sending MIDI clock: `ticks` are song-timeline seconds (24 per beat),
+/// `song_now` is the song time due at the moment of the call.
+#[tauri::command]
+pub fn midi_clock_start(state: State<'_, MidiOutState>, ticks: Vec<f64>, song_now: f64, transport: bool, send_start: bool) {
+    state.0.start(ticks, song_now, transport, send_start);
+}
+
+/// Swap the tick list on the current mapping (segue, subdivision change).
+#[tauri::command]
+pub fn midi_clock_replace(state: State<'_, MidiOutState>, ticks: Vec<f64>) {
+    state.0.replace(ticks);
+}
+
+/// Re-sync: `song_now` is the song time due right now.
+#[tauri::command]
+pub fn midi_clock_reanchor(state: State<'_, MidiOutState>, song_now: f64) {
+    state.0.reanchor(song_now);
+}
+
+#[tauri::command]
+pub fn midi_clock_stop(state: State<'_, MidiOutState>, send_stop: bool) {
+    state.0.stop(send_stop);
+}

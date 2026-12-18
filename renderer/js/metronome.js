@@ -187,6 +187,20 @@ let clickMuted = false;   // Perform-only mute: silences the click schedule, not
 let clickRunning = false;
 const CLICK_LOOKAHEAD = 0.12;
 
+// Click-schedule observer (MIDI clock mirrors the Perform click timeline).
+// Called as fn(kind, data): 'start' {clicks}, 'replace' {clicks}, 'remap', 'stop',
+// 'end' (list ran out; already-queued clicks still sound).
+let clickListener = null;
+function onClickSchedule(fn) { clickListener = fn; }
+function emitClick(kind, data) {
+  if (!clickListener) return;
+  try { clickListener(kind, data); } catch (e) { console.error('[stagehand] click listener:', e); }
+}
+/** Song time whose click is scheduled at ctx time `ctxT` (offset included). */
+function clickSongTimeAt(ctxT) {
+  return clickAnchorSong + (ctxT - clickAnchorCtx) - clickOffset;
+}
+
 // Guide voice for count-offs ("1 . 2 . 1 2 3 4"): one AudioBuffer per number,
 // loaded by guide-voice.js. Independent of the click mute — a guide track and
 // a click are separate things, so muting the click keeps the count.
@@ -242,7 +256,7 @@ function clickScheduler() {
     clickScheduled[clickIdx] = true;
     clickIdx++;
   }
-  if (clickIdx >= clickSchedule.length) stopClickSchedule();
+  if (clickIdx >= clickSchedule.length) stopClickSchedule(true);
 }
 
 /**
@@ -263,6 +277,7 @@ function startClickSchedule(clicks, { anchorCtxTime, anchorSongTime, offsetSec =
   clearInterval(clickTimer);
   clickScheduler();
   clickTimer = setInterval(clickScheduler, SCHEDULE_INTERVAL);
+  emitClick('start', { clicks: clickSchedule });
 }
 
 /**
@@ -276,6 +291,7 @@ function reanchorClickSchedule(anchorCtxTime, anchorSongTime) {
   if (!clickRunning) return;
   clickAnchorCtx = anchorCtxTime;
   clickAnchorSong = anchorSongTime;
+  emitClick('remap');
   // Note: clickIdx is NOT rewound — it only ever advances (in clickScheduler),
   // so already-scheduled clicks can never be revisited.
 }
@@ -295,11 +311,15 @@ function replaceClickSchedule(clicks) {
   clickSchedule = clicks.slice().sort((a, b) => a.songT - b.songT);
   clickScheduled = clickSchedule.map(ck => clickCtxTime(ck) < cutoff);
   clickIdx = 0;
+  emitClick('replace', { clicks: clickSchedule });
 }
 
-function setClickOffset(sec) { clickOffset = sec; }
+function setClickOffset(sec) { clickOffset = sec; if (clickRunning) emitClick('remap'); }
 
-function stopClickSchedule() {
+/** @param ranOut  true when the list simply ran out (its last clicks are still
+ *  queued in Web Audio) rather than playback being stopped. */
+function stopClickSchedule(ranOut = false) {
+  if (clickRunning) emitClick(ranOut === true ? 'end' : 'stop');
   clickRunning = false;
   clearInterval(clickTimer);
   clickTimer = null;
@@ -310,7 +330,7 @@ function stopClickSchedule() {
 
 function isClickScheduleActive() { return clickRunning; }
 
-export const Metronome = { start, stop, setBpm, getBpm, getSubdivision, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, replaceClickSchedule, setClickMuted, getClickMuted, setClickOffset, stopClickSchedule, isClickScheduleActive, setVoiceBuffers, hasVoice, setVoiceEnabled, getVoiceEnabled, setVoiceVolume, getVoiceVolume };
+export const Metronome = { start, stop, setBpm, getBpm, getSubdivision, setVolume, setSubdivision, setTimeSignature, setBeatAccent, getTimeSignature, getBeatAccents, setCustomBuffer, getCustomBuffer, setAccent, getAccent, isActive, onBeat, startClickSchedule, reanchorClickSchedule, replaceClickSchedule, setClickMuted, getClickMuted, setClickOffset, stopClickSchedule, isClickScheduleActive, onClickSchedule, clickSongTimeAt, setVoiceBuffers, hasVoice, setVoiceEnabled, getVoiceEnabled, setVoiceVolume, getVoiceVolume };
 
 
 // ─── TAP TEMPO ───────────────────────────────────────────────

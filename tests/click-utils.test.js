@@ -493,3 +493,31 @@ describe('segue', () => {
     expect(openingNumerator({ beats: grid(20), numerator: 4, meters: [[0, 3]] })).toBe(3);
   });
 });
+
+import { buildClockTicks } from '../renderer/js/click-utils.js';
+
+describe('buildClockTicks', () => {
+  it('puts 24 even ticks in each beat and follows tempo changes', () => {
+    const clicks = [{ songT: 0 }, { songT: 0.5 }, { songT: 1.5 }];
+    const t = buildClockTicks(clicks);
+    expect(t).toHaveLength(72);
+    expect(t[0]).toBe(0);
+    expect(t[1]).toBeCloseTo(0.5 / 24, 9);
+    expect(t[24]).toBe(0.5);
+    expect(t[25]).toBeCloseTo(0.5 + 1 / 24, 9);
+    // last beat reuses the previous gap (1 s)
+    expect(t[71]).toBeCloseTo(1.5 + 23 / 24, 9);
+  });
+
+  it('ignores subdivision clicks so the clock stays on the beat pulse', () => {
+    const clicks = [{ songT: 0 }, { songT: 0.25, type: 'subdivision' }, { songT: 0.5 }];
+    const t = buildClockTicks(clicks);
+    expect(t).toHaveLength(48);
+    expect(t[1]).toBeCloseTo(0.5 / 24, 9);
+  });
+
+  it('handles empty input', () => {
+    expect(buildClockTicks([])).toEqual([]);
+    expect(buildClockTicks(null)).toEqual([]);
+  });
+});

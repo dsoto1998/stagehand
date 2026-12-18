@@ -460,3 +460,23 @@ export function applySubdivision(clicks, subdivision) {
   }
   return out;
 }
+
+/**
+ * MIDI beat clock: 24 ticks per beat, spread evenly between each beat-level
+ * click and the next, so the receiving device follows every tempo change in the
+ * map. Subdivision clicks (which carry a `type`) are ignored — the clock is
+ * always quarter-note based on the map's own pulse, i.e. the BPM Stagehand shows.
+ * The last beat reuses the previous gap.
+ * @param clicks {songT:number, type?:string}[]  ascending
+ * @returns number[]  tick times on the song timeline, ascending
+ */
+export function buildClockTicks(clicks, ppq = 24) {
+  const beats = (clicks || []).filter(c => !c.type).map(c => c.songT);
+  const ticks = [];
+  for (let i = 0; i < beats.length; i++) {
+    const gap = i + 1 < beats.length ? beats[i + 1] - beats[i] : (i > 0 ? beats[i] - beats[i - 1] : 0);
+    if (!(gap > 0)) { if (beats.length === 1) ticks.push(beats[i]); continue; }
+    for (let k = 0; k < ppq; k++) ticks.push(beats[i] + (gap * k) / ppq);
+  }
+  return ticks;
+}

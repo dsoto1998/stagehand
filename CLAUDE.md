@@ -36,6 +36,7 @@
 - **VST3 plugin chain** — Load multiple .vst3 plugins (flat file or bundle) through the Guitar panel, drag-to-reorder, per-plugin + global bypass, presets. Plugins process the live input signal in series in the audio output callback. Each plugin runs on its own persistent UI worker thread (load + editor on one STA thread) so native editor GUIs open without deadlock — tested with Helix Native (separate-component) and Lindell 80 Channel (Plugin Alliance, graphics-singleton). Supports open/close native plugin GUI (floating Win32 window) and latency reporting.
 - **Click Track + Perform mode** — Right-click a song → "Create Click Track". A frozen Python **sidecar** (`sidecar/beat_detect.py`, [Beat This!](https://github.com/CPJKU/beat_this) + madmom DBN; BeatNet retained as a local-only `--engine` option, not in the frozen build) analyzes the recording for beat times, downbeats and starting meter. Before analysis, `find_lead_silence()` trims leading silence/near-silence (adaptive, relative to the track's own loud level) — BeatNet will otherwise hallucinate a steady beat grid over dead air; trimmed seconds are added back to all reported times and recorded as `leadInTrimSec`. After analysis, `pick_anchor()` scores each candidate downbeat (BeatNet's own `pos===1` labels are musically arbitrary — just wherever its bar-numbering phase happened to land) by onset-energy contrast between on-beat and between-beat over the next 2 bars, and reports the first one that's confidently rhythmic as `anchorT`; this catches a real BUT non-musical downbeat picked inside a quiet pickup, and (partially) a hallucinated grid over non-rhythmic noise — it can't distinguish a real instrumental pickup from the "true" start a musician would call beat one, since both are equally periodic. Jobs run one-at-a-time on a Rust worker thread (`src-tauri/src/click_track.rs`); the **Processing Queue** sidebar panel shows live progress. Results stored as `$APPDATA/clicktracks/<trackId>.json` + a `clickTrack` field on the track record. The **Perform** sidebar panel lists only songs with a ready click track and plays them with a count-off (opening time signature) via the Web Audio metronome, re-anchored to the reported song position on every `playback_progress` event; a "click offset" trim slider (±150 ms, `localStorage`) covers residual drift, and a "Click starts at" field (`clickTrack.anchorOverrideSec` on the track record) lets the user manually override the anchor when the heuristic can't resolve it — manual override wins over `anchorT`, which wins over BeatNet's own first downbeat. The count-off is normally 2 bars but **grows to reach the anchor exactly** when it sits further into the file than that (a long SFX/noise intro before the real downbeat) — the recording, intro included, always plays in full from its own start; only the synthetic click keeps counting at the anchor's tempo for as long as it takes, landing beat one exactly when the count-off ends. Real per-beat clicks before the anchor are dropped from the schedule (the extended count-off already covers that span — no double-clicking). See `click-utils.js buildClickSchedule()` for the full anchor-priority chain and count-off-extension logic.
 - **Count-off guide voice** — Perform speaks the count-off MultiTracks-style: over the last 2 bars of every count-off run (opening count-off, tempo-change count-off, or descriptor beats flagged `countIn: true`) it says "1 . 2 ." (half-time) then every beat (`click-utils.js applyCountVoice()` tags clicks with `voice: n`; `metronome.js` plays them, independent of the click mute). Recordings are the user's own guide pack read in place via the asset protocol (`guide-voice.js`; default `<Music>/Click and Guide Samples/<Language> Guides/Song Sections/<Prefix> - N.wav`) — never bundle or commit them. Hand-made tempo maps may add descriptor `meters` ([[t, n]] time-signature changes: bars restart there, a count-in is accented/voiced in the meter it leads into, 6/8 says "1 . . 2 . . 1-6", 3/4 says "1 2 3 1 2 3") and `silentBefore` (no click before that song time). **Segue:** the Perform panel's "Then" picker sets `segueTo` — this song's last 2 bars become the next song's count-in (in its opening meter), and when this song ends the next starts with its beat one exactly one beat after the last click (`buildSegueEntrySchedule`; next song prefetched at start). Toggle: **Voice** button in the metronome panel; folder/language/level under Settings → Audio → Count-off Voice (`localStorage`).
+- **MIDI Out (clock)** — Settings → Audio → MIDI Out picks a USB MIDI port (midir / WinMM) and sends MIDI beat clock (24 PPQN, plus optional Start/Stop) while Perform plays. Ticks are built from the same click schedule as the Perform click (`click-utils.js buildClockTicks`, beat-level clicks only) and sent by a high-priority Rust thread (`midi_out.rs`: coarse condvar wait, then sleep + spin); `midi-clock.js` mirrors Metronome schedule events (start/replace/remap/stop/end) to it. Playback-progress re-syncs are averaged (EMA + deadband) so the receiver sees a steady tempo; jumps ≥40 ms (seek, segue) apply at once. A clock offset slider (±100 ms) covers device latency. Verified on a Helix (2026-12-17): it follows the map within ±1 BPM. Program/control changes are future scope.
 - **GitHub Actions release** — `.github/workflows/release.yml` builds and publishes Windows installer on `v*` tag push. Also builds the beat-detection sidecar (Python 3.10 + PyInstaller) before the Tauri build.
 - **Test suite** — Vitest unit tests in `tests/` covering library-manager, metronome, track-player, artwork-manager, ui-utils, click-utils, perform-sort. 258 tests total.
 
@@ -71,6 +72,7 @@ stagehand/
 │       ├── click-utils.js       ← pure: deriveNumerator, buildClickSchedule (count-off + beat grid), applyCountVoice
 │       ├── menus.js             ← shared right-click menu placement (flip/clamp to window, submenus, Esc/blur close)
 │       ├── guide-voice.js       ← loads count-off voice WAVs from the user's guide-sample folder
+│       ├── midi-clock.js        ← MIDI Out settings + feeds Perform's click schedule to the Rust MIDI clock
 │       ├── metronome.js         ← Web Audio lookahead scheduler + tap tempo
 │       ├── waveform.js          ← Canvas waveform renderer
 │       ├── artwork-manager.js   ← artwork resolution: embedded → iTunes → IDB cache
@@ -93,7 +95,8 @@ stagehand/
 │   │   ├── commands.rs          ← all #[tauri::command] handlers
 │   │   ├── live_input.rs        ← LiveInputEngine: cpal input→ring buffer→VST→output
 │   │   ├── vst_host.rs          ← VstHost: VST3 COM loading, processing, GUI (Windows)
-│   │   └── click_track.rs       ← ClickJobQueue: worker thread, decode→mono WAV→sidecar→JSON, emits clicktrack_* events
+│   │   ├── click_track.rs       ← ClickJobQueue: worker thread, decode→mono WAV→sidecar→JSON, emits clicktrack_* events
+│   │   └── midi_out.rs          ← MidiOut: port open/close (midir) + timed MIDI beat-clock thread
 │   └── vendor/
 │       └── rubberband/          ← vendored Rubber Band C++ source (compiled at build time)
 ├── tests/
@@ -253,6 +256,16 @@ All commands are in `src-tauri/src/commands.rs` and registered in `lib.rs`.
 | `clicktrack_cancel` | Drop a queued job (best-effort; a running job runs to completion) |
 | `clicktrack_get` | Read `$APPDATA/clicktracks/<trackId>.json` (beat grid) for a Perform session |
 
+### MIDI Out (`src-tauri/src/midi_out.rs`)
+| Command | Purpose |
+|---------|---------|
+| `midi_out_list` | List MIDI output port names |
+| `midi_out_open` | Open a port by name (`""` closes; sends Stop first if a clock is running) |
+| `midi_clock_start` | Start a clock run: `{ticks: song-time secs[], songNow, transport, sendStart}` |
+| `midi_clock_replace` | Swap the tick list mid-run (never resends a sent tick) |
+| `midi_clock_reanchor` | Re-sync to the reported song time (averaged; big errors jump) |
+| `midi_clock_stop` | Stop the run (`sendStop` sends MIDI Stop) |
+
 ### Rust Events (Tauri emit → JS listen)
 | Event | Payload | Purpose |
 |-------|---------|---------|
@@ -278,6 +291,7 @@ All commands are in `src-tauri/src/commands.rs` and registered in `lib.rs`.
 | `click-utils.js` | Pure: `deriveNumerator`, `buildClickSchedule` (count-off + beat grid), `applyCountVoice`. Unit-tested. |
 | `menus.js` | `placeMenu` / `placeSubmenu` / `closeMenus` for every `.ctx-menu` (keeps menus on screen; Esc, blur and resize close them). |
 | `guide-voice.js` | Loads count-off voice numbers (1–7) from the user's guide-sample folder into the metronome. |
+| `midi-clock.js` | `initMidiClock()`: MIDI Out settings (`localStorage` `stagehand_midi_out`) and a `Metronome.onClickSchedule` listener that drives the `midi_clock_*` commands. |
 | `tauri-api.js` | `invoke()` / `listen()` / `convertFileSrc()` / `writeAudioFile()` / `scanLibraryDir()` shims over `window.__TAURI__` |
 | `artwork-manager.js` | Resolve artwork: IDB cache → embedded (jsmediatags) → iTunes Search API fallback |
 | `metronome.js` | Lookahead scheduler using `AudioContext.currentTime`. Also the array-driven `startClickSchedule` / `reanchorClickSchedule` / `setClickOffset` / `stopClickSchedule` used by Perform mode. |
