@@ -1,6 +1,7 @@
 // ─── TRACK PLAYER (Tauri IPC proxy) ──────────────────────────
 import { writeAudioTemp, invoke } from './tauri-api.js';
 import * as LibraryManager from './library-manager.js';
+import { applyGain } from './loudness.js';
 
 const VOLUME_MULTIPLIER = 0.75;
 
@@ -175,6 +176,7 @@ export class TrackPlayer {
     const vol = effectiveVolume !== undefined ? effectiveVolume * VOLUME_MULTIPLIER : this._vol;
     setLoading(this.trackId, true);
     try {
+    await applyGain(this.trackId); // loudness normalization for this song
     await invoke('audio_play', {
       offsetSecs,
       semitones:   this.semitones,

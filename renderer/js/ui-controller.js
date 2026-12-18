@@ -12,6 +12,7 @@ import * as ArtworkManager from './artwork-manager.js';
 import { listen, invoke, writeAudioFile, scanLibraryDir, convertFileSrc } from './tauri-api.js';
 import { initGuitarPanel } from './guitar-panel.js';
 import { initMidiClock } from './midi-clock.js';
+import { initLoudness, measureSoon, forget as forgetLoudness, isNormalizeOn, setNormalizeOn } from './loudness.js';
 import { initPerformPanel, markQueued, markStemsQueued, refreshPerformData, isPerforming, isPerformEngaged, isPerformTrack, performToggle, performSeek, performResubdivide, disarmPerform } from './perform-panel.js';
 
 
@@ -1658,7 +1659,10 @@ async function handleRelocate(trackId) {
   }
   track.filePath = newPath;
   track._missing = false;
-  await LibraryManager.saveMeta({ id: trackId, filePath: newPath });
+  track.loudness = null; // a different file: measure it again
+  forgetLoudness(trackId);
+  await LibraryManager.saveMeta({ id: trackId, filePath: newPath, loudness: null });
+  measureSoon(track);
   // Reload player with new path
   const player = players[trackId];
   if (player) {
@@ -3433,6 +3437,7 @@ async function deleteTrackById(trackId) {
   invoke('stems_cancel', { trackId }).catch(() => {}); // stop an in-flight separation from re-creating the files
   invoke('stems_delete', { trackId }).catch(() => {}); // separated guitar stems are large
   unregisterStems(trackId);
+  forgetLoudness(trackId);
   await LibraryManager.remove(trackId);
   tracks = tracks.filter(t => t.id !== trackId);
   renderCurrentTab();
@@ -3507,6 +3512,7 @@ async function importFiles(files) {
         .catch(() => {});
 
       // Decode for duration — fire and forget
+      measureSoon(track);
       players[track.id].loadFile(filePath).then(() => {
         if (!track.duration) {
           track.duration = players[track.id].duration;
@@ -3585,6 +3591,7 @@ async function importFilePaths(nativePaths) {
 
       LibraryManager.save({ ...track }).catch(e => console.warn('IDB save failed:', e));
 
+      measureSoon(track);
       players[track.id].loadFile(filePath).then(() => {
         if (!track.duration) {
           track.duration = players[track.id].duration;
@@ -4937,6 +4944,7 @@ async function deleteSelectedTracks(ids) {
     invoke('stems_cancel', { trackId: id }).catch(() => {});
     invoke('stems_delete', { trackId: id }).catch(() => {});
     unregisterStems(id);
+    forgetLoudness(id);
     await LibraryManager.remove(id);
     tracks = tracks.filter(t => t.id !== id);
     selectedIds.delete(id);
@@ -5235,6 +5243,13 @@ initGuideVoice();
   initMidiClock();
 })();
 
+// Settings > Audio > Even out song volume (loudness normalization, see loudness.js).
+(function initNormalizeToggle() {
+  const input = document.getElementById('sp-normalize');
+  input.checked = isNormalizeOn();
+  input.addEventListener('change', () => setNormalizeOn(input.checked));
+})();
+
 (function initGuitarDefault() {
   const input = document.getElementById('sp-guitar-default');
   const val = document.getElementById('sp-guitar-default-val');
@@ -5451,6 +5466,8 @@ document.getElementById('mp-loop-btn').addEventListener('click', () => {
   document.getElementById('track-list').innerHTML =
     '<div class="lib-empty-state"><div class="es-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg></div><div class="es-text">Loading Library…</div></div>';
   await loadLibrary();
+  // Volume normalization: measure any song not measured yet, in the background.
+  initLoudness(tracks, { onMeasured: (id, loudness) => { const t = tracks.find(x => x.id === id); if (t) t.loudness = loudness; } });
 
   // Background decode complete — update waveform and cache peaks in IDB.
   // Rust now includes track_id in the payload so we can apply peaks to the

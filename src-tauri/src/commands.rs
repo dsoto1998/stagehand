@@ -277,6 +277,36 @@ pub async fn audio_set_volume(
     Ok(())
 }
 
+/// Loudness-normalisation gain for the playing song (linear, 1.0 = off).
+#[tauri::command]
+pub async fn audio_set_track_gain(state: State<'_, EngineState>, gain: f32) -> Result<(), String> {
+    state.0.lock().set_track_gain(gain);
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct LoudnessInfo {
+    /// Integrated loudness (LUFS); None for a silent file.
+    pub lufs: Option<f64>,
+    /// Sample peak (linear, 1.0 = full scale).
+    pub peak: f32,
+}
+
+/// Decode a file and measure its integrated loudness + sample peak (off the
+/// async runtime; a few hundred ms to ~2 s per song).
+#[tauri::command]
+pub async fn audio_measure_loudness(path: String) -> Result<LoudnessInfo, String> {
+    tokio::task::spawn_blocking(move || {
+        let a = crate::audio::decode_file_audio(&path)?;
+        Ok(LoudnessInfo {
+            lufs: crate::loudness::integrated_lufs(&a.samples, a.channels as usize, a.sample_rate),
+            peak: crate::loudness::sample_peak(&a.samples),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // ─── Seek / pitch / speed ────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -952,6 +982,7 @@ pub async fn audio_queue_next(
     semitones: Option<i32>,
     cents: Option<f64>,
     speed: Option<f64>,
+    gain: Option<f32>,
 ) -> Result<f64, String> {
     let Some(track_id) = track_id else {
         let engine = state.0.lock();
@@ -975,6 +1006,7 @@ pub async fn audio_queue_next(
             raw: Arc::from(Vec::<u8>::new()),
             duration: prepared.duration,
             guitar_level,
+            gain,
         }
     } else if let Some(entry) = cached {
         QueuedTrack {
@@ -984,6 +1016,7 @@ pub async fn audio_queue_next(
             raw: Arc::clone(&entry.raw_bytes),
             duration: entry.duration,
             guitar_level: None,
+            gain,
         }
     } else {
         let p = path.ok_or("no path for next song")?;
@@ -999,6 +1032,7 @@ pub async fn audio_queue_next(
             raw: Arc::from(Vec::<u8>::new()),
             duration,
             guitar_level: None,
+            gain,
         }
     };
     state.0.lock().queue_next(next, semitones.unwrap_or(0), cents.unwrap_or(0.0), speed.unwrap_or(1.0))

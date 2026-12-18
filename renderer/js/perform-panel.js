@@ -20,6 +20,7 @@ import { formatTime, performKey, sortPerformTracks, subdivBadge } from './ui-uti
 import { buildClickSchedule, buildSegueEntrySchedule, openingNumerator, applySubdivision } from './click-utils.js';
 import { ICONS } from './icons.js';
 import { getCachedArtwork } from './artwork-manager.js';
+import { gainFor, noteCurrent } from './loudness.js';
 
 const OFFSET_KEY = 'stagehand_perform_offset'; // milliseconds
 
@@ -567,6 +568,7 @@ async function armGapless() {
       semitones: performKey(next).semitones,
       cents: performKey(next).cents,
       speed: 1.0,
+      gain: gainFor(next.id),
     });
   } catch (e) {
     if (token !== queueToken || !performing) return;
@@ -601,6 +603,7 @@ async function onSegued(trackId) {
   performPlayer.cents = performKey(track).cents;
   performPlayer.volume = track?.volume !== undefined ? track.volume : 1.0;
   performPlayer._masterVolume = deps.getMasterVolume();
+  noteCurrent(trackId);
   performPlayer.adoptSegue(track?.nativeDuration || track?.duration || 0);
   deps.onBeforePerform(trackId);
   renderPerformList();

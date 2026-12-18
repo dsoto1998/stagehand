@@ -7,6 +7,7 @@ use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use crate::vst_host::VstHost; // chain element type stored in vst_chain
+use crate::loudness::TrackGain;
 
 // ── !Send OutputStream wrapper ───────────────────────────────────────────────
 struct SendStream { _stream: OutputStream }
@@ -679,6 +680,8 @@ pub struct QueuedTrack {
     pub raw: Arc<[u8]>,
     pub duration: f64,
     pub guitar_level: Option<f32>,
+    /// Loudness-normalisation gain for the next song (None = keep the current one).
+    pub gain: Option<f32>,
 }
 
 /// Wraps the queued next song: on its first sample it runs `on_start` (switch
@@ -728,6 +731,10 @@ pub struct AudioEngine {
     // (f32 bits). When set, `decoded_slot` holds everything-but-guitar.
     guitar_slot: Arc<Mutex<Option<Arc<DecodedAudio>>>>,
     guitar_gain: Arc<AtomicU32>,
+    // Loudness-normalisation gain for the playing song (f32 bits, 1.0 = none).
+    // Every source goes through `TrackGain`, so it applies to all play paths
+    // and switches on a segue's first sample (see `queue_next`).
+    track_gain: Arc<AtomicU32>,
     // Last separated track's decode (see `memo_stems`)
     stems_memo: Mutex<Option<StemsMemo>>,
     // Incremented on every new track load; background threads abort if stale
@@ -832,6 +839,7 @@ impl AudioEngine {
             decoded_slot,
             guitar_slot: Arc::new(Mutex::new(None)),
             guitar_gain: Arc::new(AtomicU32::new(0.3f32.to_bits())),
+            track_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             stems_memo: Mutex::new(None),
             decode_generation,
             duration_us,
@@ -1077,7 +1085,7 @@ impl AudioEngine {
             );
             let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
             sink.set_volume(volume);
-            sink.append(source);
+            sink.append(TrackGain::new(source, self.track_gain.clone()));
             *self.sink.lock() = Some(sink);
         } else {
             // Streaming mode — immediate, no decode wait
@@ -1093,7 +1101,7 @@ impl AudioEngine {
                 );
                 let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
                 sink.set_volume(volume);
-                sink.append(source);
+                sink.append(TrackGain::new(source, self.track_gain.clone()));
                 *self.sink.lock() = Some(sink);
             } else {
                 // Try streaming first; if it fails (e.g. M4A — rodio 0.19 seek-at-init panic),
@@ -1107,7 +1115,7 @@ impl AudioEngine {
                         log::info!("[stagehand] play source = streaming (symphonia)");
                         let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
                         sink.set_volume(volume);
-                        sink.append(source);
+                        sink.append(TrackGain::new(source, self.track_gain.clone()));
                         *self.sink.lock() = Some(sink);
                     }
                     Err(e) => {
@@ -1120,7 +1128,7 @@ impl AudioEngine {
                             );
                             let sink = Sink::try_new(&self.handle).map_err(|e| e.to_string())?;
                             sink.set_volume(volume);
-                            sink.append(source);
+                            sink.append(TrackGain::new(source, self.track_gain.clone()));
                             *self.sink.lock() = Some(sink);
                         } else {
                             // Background decode still in progress — caller must retry
@@ -1243,7 +1251,8 @@ impl AudioEngine {
             self.decode_generation.clone(), self.guitar_gain.clone(),
         );
         let (seg_flag, seg_id) = (self.segued_flag.clone(), self.segued_id.clone());
-        let QueuedTrack { track_id, audio, guitar, raw, duration, guitar_level } = next;
+        let QueuedTrack { track_id, audio, guitar, raw, duration, guitar_level, gain } = next;
+        let track_gain = self.track_gain.clone();
         *seg_id.lock() = Some(track_id);
         let on_start: Box<dyn FnOnce() + Send> = Box::new(move || {
             frame_counter.store(0, Ordering::SeqCst);
@@ -1252,13 +1261,17 @@ impl AudioEngine {
             audio_sr.store(audio.sample_rate, Ordering::SeqCst);
             audio_ch.store(audio.channels as u32, Ordering::SeqCst);
             if let Some(l) = guitar_level { guitar_gain.store(l.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
+            if let Some(g) = gain { track_gain.store(g.clamp(0.0, 8.0).to_bits(), Ordering::Relaxed); }
             *decoded_slot.lock() = Some(audio);
             *guitar_slot.lock() = guitar;
             *raw_bytes.lock() = Some(raw);
             generation.fetch_add(1, Ordering::SeqCst);
             seg_flag.store(true, Ordering::SeqCst);
         });
-        sink.append(SegueSource { inner, cancel: Arc::clone(&cancel), on_start: Some(on_start), dead: false });
+        sink.append(TrackGain::new(
+            SegueSource { inner, cancel: Arc::clone(&cancel), on_start: Some(on_start), dead: false },
+            self.track_gain.clone(),
+        ));
         *self.queued_cancel.lock() = Some(cancel);
         Ok(self.current_track_seconds())
     }
@@ -1267,6 +1280,11 @@ impl AudioEngine {
         self.ended.store(false, Ordering::SeqCst);
         self.stop_sink();
         self.is_playing.store(false, Ordering::SeqCst);
+    }
+
+    /// Loudness-normalisation gain for the playing song (1.0 = off). Ramps in live.
+    pub fn set_track_gain(&self, gain: f32) {
+        self.track_gain.store(gain.clamp(0.0, 8.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_volume(&self, volume: f32) {
