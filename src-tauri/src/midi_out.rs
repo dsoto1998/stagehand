@@ -475,11 +475,11 @@ mod tests {
     }
 
     /// Re-syncs every 100 ms (as Perform's progress events do) must not change the tick rate.
+    /// Needs a real MIDI port (GS Wavetable), so run by hand: `cargo test -- --ignored resync`.
     #[test]
+    #[ignore]
     fn resync_keeps_rate() {
         let out = MidiOut::new();
-        out.with(|c| c.conn = None);
-        // conn is None, so drive the clock through the GS synth when present.
         let ports = MidiOut::ports().unwrap_or_default();
         let Some(name) = ports.iter().find(|n| n.contains("Wavetable")).cloned() else { return };
         out.open(&name).unwrap();
