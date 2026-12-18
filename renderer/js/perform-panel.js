@@ -312,9 +312,41 @@ function paintPerformSortBar() {
   });
 }
 
+/**
+ * The saved clickTrack.tempoBpm / numerator are copied from the beat map when
+ * it's first made. A map rebuilt outside the app (tempo-map tool) leaves them
+ * stale, so re-read each song's map once per session (and on every play) and
+ * fix the saved values when they no longer match.
+ */
+const _metaChecked = new Set();
+function syncClickTrackMeta(track, descriptor) {
+  if (!track?.clickTrack || !descriptor) return false;
+  const ct = track.clickTrack;
+  const bpm = Number.isFinite(descriptor.tempoBpm) ? descriptor.tempoBpm : null;
+  const num = Number.isFinite(descriptor.numerator) ? descriptor.numerator : null;
+  const bpmOff = bpm != null && Math.round(bpm * 10) !== Math.round((ct.tempoBpm ?? -1) * 10);
+  const numOff = num != null && num !== ct.numerator;
+  if (!bpmOff && !numOff) return false;
+  const clickTrack = { ...ct, ...(bpmOff ? { tempoBpm: bpm } : {}), ...(numOff ? { numerator: num } : {}) };
+  track.clickTrack = clickTrack;
+  LibraryManager.saveMeta({ id: track.id, clickTrack }).catch(e => console.warn('saveMeta clickTrack sync failed', e));
+  return true;
+}
+
+let _metaSweep = null;
+function sweepClickTrackMeta(tracks) {
+  const todo = tracks.filter(t => !_metaChecked.has(t.id));
+  if (!todo.length || _metaSweep) return;
+  todo.forEach(t => _metaChecked.add(t.id));
+  _metaSweep = Promise.all(todo.map(t =>
+    invoke('clicktrack_get', { trackId: t.id }).then(d => syncClickTrackMeta(t, d)).catch(() => false)))
+    .then(changed => { _metaSweep = null; if (changed.some(Boolean)) renderPerformList(); });
+}
+
 function renderPerformList() {
   const list = document.getElementById('perform-list');
   if (!list) return;
+  sweepClickTrackMeta(performTracks());
   const rows = sortPerformTracks(performTracks(), performSort.field, performSort.dir);
   paintPerformSortBar();
   document.getElementById('perform-sort-bar')?.classList.toggle('hidden', !rows.length);
@@ -589,6 +621,7 @@ async function prepareSegue(track) {
   if (!next) return null;
   try {
     const descriptor = await invoke('clicktrack_get', { trackId: next.id });
+    if (syncClickTrackMeta(next, descriptor)) renderPerformList();
     invoke('audio_prefetch', {
       path: next.filePath,
       trackId: next.id,
@@ -745,6 +778,8 @@ async function startPerform(entry = null) {
   if (!descriptor) {
     try {
       descriptor = await invoke('clicktrack_get', { trackId: id });
+      const t = deps.getTracks().find(x => x.id === id);
+      if (syncClickTrackMeta(t, descriptor)) renderPerformList();
     } catch (e) {
       starting = false;
       deps.notify('Could not read click track data — try regenerating it', 'error');
