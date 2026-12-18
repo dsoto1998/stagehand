@@ -395,30 +395,46 @@ tracks.push({ ...track, arrayBuffer: abForMemory });       // keep live copy
 
 ## Design System
 
-### Fonts (Google Fonts — loaded in index.html)
-- **Rajdhani** (700) — headings, panel titles, BPM display, logo
-- **JetBrains Mono** (300/400/500) — labels, metadata, monospace values
-- **Barlow Condensed** (300–600) — body, buttons, nav items
+"Stage" look (PR #30 colours, PR #31 sizes): warm near-black surfaces, one soft orange accent, big readable type for use from a music stand. Dark only by default; a light-mode override lives in `:root.light-mode`.
 
-### Color Palette (CSS variables in style.css)
+### Font
+- **Segoe UI Variable** (Windows 11 system font) everywhere — `body` sets `'Segoe UI Variable', 'Segoe UI', sans-serif`; controls `inherit`. No web fonts. Don't add others unless David asks.
+- Base size 15px. Panel titles 34px/700, logo 21px/700, row names 16px, nav items 16px.
+- Labels and column headers are sentence case (no `text-transform: uppercase`, no letter-spacing).
+
+### Colour tokens (`:root` at the top of style.css)
 ```css
---bg-base:       #0a0a0c   /* page background */
---bg-panel:      #111116   /* sidebar, topbar */
---bg-card:       #18181f   /* track cards, metro cards */
---bg-hover:      #1f1f2a
---bg-active:     #23232e
---border:        #2a2a38
---border-bright: #3a3a50
---accent:        #e8ff47   /* yellow-green: active states, play indicators */
---accent-dim:    #b8cc30
---accent-glow:   rgba(232,255,71,0.15)
---red:           #ff4757   /* delete, danger */
---cyan:          #47e8d4   /* transpose value display */
---purple:        #9b6dff   /* reserved for future use */
---text-primary:  #eeeef5
---text-secondary:#8888a8
---text-dim:      #55556a
+--bg-base:       #0b0a09   /* page background */
+--bg-panel:      #141210   /* sidebar, topbar, miniplayer */
+--bg-card:       #1b1815   /* cards, inputs */
+--bg-hover:      #2a2520
+--bg-active:     #24201c   /* playing row */
+--border:        #2a2622
+--border-bright: #3a342e
+--accent:        #ef8358   /* soft orange: active states, play, selection */
+--accent-dim:    #cf6a43
+--accent-glow:   rgba(239,131,88,0.15)
+--red:           #ff4d6d   /* delete, danger */
+--red-dim:       #cc3e57
+--cyan:          #ffd08a   /* (name is historical) transpose value — warm gold */
+--cyan-dim:      #d9ac66
+--purple:        #a8c7e0   /* (name is historical) speed slider — pale blue */
+--text-primary:  #f4efe8
+--text-secondary:#b8afa3
+--text-dim:      #968d82
 ```
+- Active nav item is inverted: `--text-primary` background, `--bg-panel` text, accent left border.
+- The waveform canvas reads `--accent`, `--bg-card` and `--bg-base` at draw time (`waveform.js` `_cssRgb`), so it follows the tokens — never hard-code colours there.
+
+### Sizes and shapes (block at the end of style.css)
+- `--row-h: 56px` — Songs/Artists/Albums rows. **Must equal `ROW_H` in `ui-controller.js`** (virtual-scroll maths). Perform rows are 64px (not virtual-scrolled).
+- Artwork thumbs 44px (48px in Perform), radius 6px.
+- `--r-pill: 999px` — `.btn`, `.sp-btn-small`, metronome buttons are pills. Miniplayer play button is a filled accent circle (44px); target it as `#mp-transport #mp-play`, because `#mp-transport button` out-ranks a bare `#mp-play`.
+
+### UI rules
+- No emoji icons — inline SVG from `icons.js`.
+- No "press X to Y" hints or subtitle lines; only situational messages.
+- Prefer compact inline controls over modals/drawers.
 
 ---
 
