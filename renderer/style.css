@@ -47,11 +47,19 @@
     height: 100%;
     background: var(--bg-base);
     color: var(--text-primary);
-    font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
+    font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 14px;
     overflow: hidden;
     user-select: none;
+    /* Smooth, fringe-free text. macOS: grayscale antialiasing. Windows: the
+       webview runs with --disable-lcd-text (tauri.conf.json), which swaps
+       ClearType's coloured fringes for grayscale; these lines are no-ops there. */
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
+  /* Icons: always antialias curves and diagonals. */
+  svg { shape-rendering: geometricPrecision; }
 
   /* ── LAYOUT ─────────────────────────────────────────── */
   #app { display: flex; flex-direction: column; height: 100vh; }
