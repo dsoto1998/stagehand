@@ -36,6 +36,8 @@ rfd  = { version = "0.14", default-features = false, features = ["tokio"] }
 vst3     = "0.3.0"
 base64   = "0.22"
 ringbuf  = "0.5"
+midir    = "0.10"
+thread-priority = "1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

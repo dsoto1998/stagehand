@@ -11,6 +11,7 @@ import { renderWaveform, buildWaveformLayers, renderPlayerWaveform } from './wav
 import * as ArtworkManager from './artwork-manager.js';
 import { listen, invoke, writeAudioFile, scanLibraryDir, convertFileSrc } from './tauri-api.js';
 import { initGuitarPanel } from './guitar-panel.js';
+import { initMidiClock } from './midi-clock.js';
 import { initPerformPanel, markQueued, markStemsQueued, refreshPerformData, isPerforming, isPerformEngaged, isPerformTrack, performToggle, performSeek, performResubdivide, disarmPerform } from './perform-panel.js';
 
 
@@ -5216,6 +5217,12 @@ async function initGuideVoice() {
 initGuideVoice();
 
 // Settings > Audio > Guitar Stems: the level a separated song starts at (5% steps).
+(function initMidiOut() {
+  const btn = document.getElementById('sp-midi-refresh');
+  if (btn) btn.innerHTML = ICONS.refresh;
+  initMidiClock();
+})();
+
 (function initGuitarDefault() {
   const input = document.getElementById('sp-guitar-default');
   const val = document.getElementById('sp-guitar-default-val');

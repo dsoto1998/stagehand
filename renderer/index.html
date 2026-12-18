@@ -209,6 +209,44 @@
               </div>
             </div>
           </div>
+          <div class="sp-divider"></div>
+          <div class="sp-sec-hdr open" data-sec="aud-midi">
+            <span class="sp-section-label">MIDI Out</span>
+            <svg class="sp-sec-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </div>
+          <div class="sp-sec-body open" id="sp-sec-aud-midi">
+            <div class="sp-sec-body-inner">
+              <div class="sp-row sp-col">
+                <label class="sp-label" for="sp-midi-device">Device</label>
+                <div class="sp-midi-device-row">
+                  <select id="sp-midi-device" class="sp-select"><option value="">None</option></select>
+                  <button type="button" class="gp-icon-btn" id="sp-midi-refresh" title="Refresh MIDI devices" aria-label="Refresh MIDI devices"></button>
+                </div>
+              </div>
+              <div class="sp-row">
+                <label class="sp-label" for="sp-midi-clock">Send clock in Perform</label>
+                <label class="sp-toggle">
+                  <input type="checkbox" id="sp-midi-clock">
+                  <span class="sp-toggle-track"><span class="sp-toggle-thumb"></span></span>
+                </label>
+              </div>
+              <div class="sp-row">
+                <label class="sp-label" for="sp-midi-transport">Send Start / Stop</label>
+                <label class="sp-toggle">
+                  <input type="checkbox" id="sp-midi-transport">
+                  <span class="sp-toggle-track"><span class="sp-toggle-thumb"></span></span>
+                </label>
+              </div>
+              <div class="sp-row">
+                <label class="sp-label" for="sp-midi-offset">Clock offset</label>
+                <div class="sp-control sp-range-control">
+                  <input type="range" id="sp-midi-offset" min="-100" max="100" step="1" value="0">
+                  <span id="sp-midi-offset-val" class="sp-range-val">0 ms</span>
+                </div>
+              </div>
+              <div class="sp-row"><span id="sp-midi-status" class="sp-label"></span></div>
+            </div>
+          </div>
         </div>
       </div>
 
