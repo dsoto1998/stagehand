@@ -410,17 +410,8 @@
     transition: transform 0.1s;
   }
   input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.3); }
-  #mp-vol::-webkit-slider-thumb, #mm-vol::-webkit-slider-thumb, #mm-voice-vol::-webkit-slider-thumb, #mp-speed::-webkit-slider-thumb { width: 8px; height: 8px; }
-  #mp-vol::-moz-range-thumb, #mm-vol::-moz-range-thumb, #mm-voice-vol::-moz-range-thumb, #mp-speed::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
-  #mp-speed {
-    background: linear-gradient(
-      to right,
-      var(--purple) 0%,
-      var(--purple) var(--range-val, 0%),
-      var(--border) var(--range-val, 0%),
-      var(--border) 100%
-    );
-  }
+  #mm-vol::-webkit-slider-thumb, #mm-voice-vol::-webkit-slider-thumb { width: 8px; height: 8px; }
+  #mm-vol::-moz-range-thumb, #mm-voice-vol::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
 
   /* ── LIBRARY PANEL ───────────────────────────────────── */
   #file-input { display: none; }
@@ -1282,7 +1273,7 @@
   .mp-xpose-row { position: relative; }
   .mp-xpose-row #mp-xpose-reset { position: absolute; right: 0; }
 .mp-row-center input[type=range] { width: 130px; flex: none; }
-  #mp-vol, #mm-vol, #mm-voice-vol { width: 130px; flex: none; }
+  #mm-vol, #mm-voice-vol { width: 130px; flex: none; }
 
   .mp-vol-icon {
     flex-shrink: 0;
@@ -1296,7 +1287,6 @@
 
   .mp-speed-group { width: 100%; margin-bottom: 8px; position: relative; }
   .mp-speed-group .mp-row { margin-bottom: 0; }
-  #mp-speed { width: 130px; flex: none; }
   .mp-speed-val {
     font-size: 12px;
     color: var(--text-dim);
@@ -3766,11 +3756,6 @@
   margin-bottom: 0;
 }
 
-#bottom-bar #mp-vol,
-#bottom-bar #mp-speed {
-  width: 80px;
-  flex: none;
-}
 
 #bottom-bar .mp-xpose-row #mp-xpose-reset {
   position: static;
@@ -3965,11 +3950,6 @@
 /* Guitar level (separated stems) — mirrors the speed slider */
 .mp-guitar-group { width: 100%; margin-bottom: 8px; position: relative; }
 .mp-guitar-group .mp-row { margin-bottom: 0; }
-#mp-guitar {
-  background: linear-gradient(to right, var(--cyan) 0%, var(--cyan) var(--range-val, 0%), var(--border) var(--range-val, 0%), var(--border) 100%);
-}
-#mp-guitar::-webkit-slider-thumb { width: 8px; height: 8px; }
-#mp-guitar::-moz-range-thumb { width: 8px; height: 8px; border-radius: 50%; }
 .mp-guitar-val { font-size: 12px; color: var(--text-dim); min-width: 30px; text-align: right; flex-shrink: 0; transition: color 0.15s; }
 .mp-guitar-val.guitar-active { color: var(--cyan); }
 
@@ -4091,3 +4071,84 @@ html, body { font-size: 15px; }
 .sp-midi-device-row .sp-select { flex: 1; min-width: 0; }
 #sp-midi-status:empty { display: none; }
 #sp-midi-status.sp-status-err { color: var(--red); }
+/* ── PLAYER FILL PILLS ───────────────────────────────────
+   The whole pill is the slider: the range input covers it, its track
+   paints the fill (--range-val from updateRangeFill), and the label +
+   value sit on top without catching the pointer. */
+.mp-pill {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 96px;
+  height: 34px;
+  padding: 0 14px 0 13px;
+  border-radius: 17px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-bright);
+  overflow: hidden;
+  flex: none;
+  cursor: ew-resize;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  user-select: none;
+}
+.mp-pill:hover { border-color: var(--text-dim); }
+.mp-pill:has(input:focus-visible) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+#bottom-bar .mp-pill input[type=range],
+.mp-pill input[type=range] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: inherit;
+  cursor: ew-resize;
+  background: linear-gradient(to right,
+    color-mix(in srgb, var(--accent) 50%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 50%, transparent) var(--range-val, 0%),
+    transparent var(--range-val, 0%), transparent 100%);
+}
+.mp-pill input[type=range]::-webkit-slider-thumb {
+  width: 2px; height: 34px; border-radius: 0;
+  background: transparent; box-shadow: none; transform: none;
+}
+.mp-pill input[type=range]::-webkit-slider-thumb:hover { transform: none; }
+.mp-pill input[type=range]::-moz-range-thumb { width: 2px; height: 34px; border: 0; background: transparent; }
+.mp-pill-label, .mp-pill-val, .mp-pill-mark { position: relative; pointer-events: none; }
+.mp-pill-label {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 15px; font-weight: 500; color: var(--text-primary);
+  white-space: nowrap;
+}
+.mp-pill-label svg { flex: none; color: var(--text-secondary); }
+.mp-pill .mp-pill-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  min-width: 0; text-align: right;
+}
+.mp-pill .mp-speed-val.speed-active,
+.mp-pill .mp-guitar-val.guitar-active { color: var(--cyan); }
+.mp-pill-mark {
+  position: absolute;
+  top: 8px; bottom: 8px; width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text-primary);
+  opacity: 0.3;
+}
+#bottom-bar .mp-vol-group,
+#bottom-bar .mp-speed-group,
+#bottom-bar .mp-guitar-group {
+  width: auto;
+  margin-bottom: 0;
+  padding: 0;
+}
+/* Even 8px between loop button and pills; 12px either side of the divider. */
+#bb-right { gap: 8px; }
+#bb-right .mp-xpose-row { margin-left: 4px; padding-left: 12px; }
+#bottom-bar .mp-vol-group::before,
+#bottom-bar .mp-speed-group::before { content: none; }

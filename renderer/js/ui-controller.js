@@ -1198,11 +1198,22 @@ document.getElementById('mp-vol').addEventListener('input', function() {
   masterVolume = this.value / 100;
   localStorage.setItem('masterVolume', this.value);
   updateRangeFill(this);
+  syncMasterVolLabel();
   if (currentPlayingId && players[currentPlayingId]) {
     const p = players[currentPlayingId];
     p._masterVolume = masterVolume;
     invoke('audio_set_volume', { volume: p._vol }).catch(() => {});
   }
+});
+
+function syncMasterVolLabel() {
+  const el = document.getElementById('mp-vol-val');
+  if (el) el.textContent = document.getElementById('mp-vol').value + '%';
+}
+
+document.getElementById('mp-vol').addEventListener('dblclick', function() {
+  this.value = 100;
+  this.dispatchEvent(new Event('input'));
 });
 
 function speedSliderToRate(v) {
@@ -3608,6 +3619,7 @@ if (storedMetroVol !== null) {
   Metronome.setVolume(parseInt(storedMetroVol) / 100);
 }
 updateRangeFill(document.getElementById('mp-vol'));
+syncMasterVolLabel();
 updateRangeFill(document.getElementById('mm-vol'));
 updateRangeFill(document.getElementById('mp-speed'));
 
