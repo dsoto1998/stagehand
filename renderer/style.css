@@ -809,7 +809,7 @@
   .row-missing-badge {
     color: var(--red);
     font-size: 0.62rem;
-    font-family: var(--font-mono);
+    font-family: inherit;
     letter-spacing: 0.03em;
     white-space: nowrap;
     flex-shrink: 0;
@@ -2325,7 +2325,7 @@
     padding: 9px 10px 7px;
     font-size: 11px;
     font-weight: 600;
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: var(--text-dim);
@@ -2406,17 +2406,17 @@
   .sp-empty-state {
     font-size: 12px; color: var(--text-dim);
     padding: 18px 16px; margin: 0;
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
   }
   .sp-hint {
     font-size: 11px; color: var(--text-dim);
-    margin: 0; font-family: 'Barlow Condensed', sans-serif;
+    margin: 0; font-family: inherit;
     line-height: 1.5;
   }
 
   /* Shortcuts (always-on in General tab) */
   .sp-shortcuts-hint {
-    font-size: 11px; color: var(--text-dim); font-family: 'Barlow Condensed', sans-serif;
+    font-size: 11px; color: var(--text-dim); font-family: inherit;
     padding: 4px 0 2px; margin: 0; letter-spacing: 0.03em;
   }
   .sp-shortcut-group {
@@ -2624,7 +2624,7 @@
     align-items: center;
     gap: 4px;
     padding: 6px 0 4px;
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 10px;
   }
   .gp-sp-node {
@@ -2661,7 +2661,7 @@
     gap: 6px;
     cursor: pointer;
     color: var(--text-dim);
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
     font-size: 11px;
     font-weight: 500;
     text-transform: uppercase;
@@ -2684,7 +2684,7 @@
   }
   .gp-advanced-body.open > * { padding-top: 8px; }
   .gp-card-hdr {
-    font-family: 'Rajdhani', sans-serif;
+    font-family: inherit;
     font-size: 14px;
     font-weight: 700;
     text-transform: uppercase;
@@ -2717,7 +2717,7 @@
     background: var(--bg-active);
     border: 1px solid var(--border);
     color: var(--text-primary);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 12px;
     padding: 6px 8px;
     border-radius: 3px;
@@ -2737,7 +2737,7 @@
     background: var(--bg-active);
     border: 1px solid var(--border);
     color: var(--text-dim);
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 11px;
     padding: 4px 9px;
     border-radius: 3px;
@@ -2754,7 +2754,7 @@
     color: var(--accent);
   }
   .gp-chan-empty {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 11px;
     color: var(--text-dim);
     font-style: italic;
@@ -2796,7 +2796,7 @@
     cursor: pointer;
   }
   .gp-gain-val {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 11px;
     color: var(--text-secondary);
     min-width: 50px;
@@ -2850,7 +2850,7 @@
     background: var(--bg-active);
     border: 1px solid var(--border);
     color: var(--text-primary);
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
     font-size: 12px;
     font-weight: 500;
     padding: 7px;
@@ -2876,7 +2876,7 @@
   }
 
   .gp-plugin-empty {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 11px;
     color: var(--text-dim);
     padding: 8px 0 4px;
@@ -2911,7 +2911,7 @@
     min-width: 0;
   }
   .gp-plugin-row-name {
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
     font-size: 13px;
     font-weight: 500;
     color: var(--text-primary);
@@ -2920,7 +2920,7 @@
     text-overflow: ellipsis;
   }
   .gp-plugin-row-latency {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 10px;
     color: var(--text-dim);
   }
@@ -2934,7 +2934,7 @@
   .gp-row-remove-btn { font-size: 16px; font-weight: 700; line-height: 1; }
 
   .gp-latency-total {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 10px;
     color: var(--text-dim);
     padding: 2px 0 4px;
@@ -2950,7 +2950,7 @@
     gap: 6px;
   }
   .gp-preset-hdr {
-    font-family: 'Rajdhani', sans-serif;
+    font-family: inherit;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.08em;
@@ -2968,7 +2968,7 @@
     border: 1px solid var(--border);
     border-radius: 4px;
     color: var(--text-primary);
-    font-family: 'Barlow Condensed', sans-serif;
+    font-family: inherit;
     font-size: 13px;
     padding: 4px 8px;
     outline: none;
@@ -2997,7 +2997,7 @@
     gap: 4px;
   }
   .gp-plugin-name {
-    font-family: 'Rajdhani', sans-serif;
+    font-family: inherit;
     font-size: 18px;
     font-weight: 700;
     color: var(--text-secondary);
@@ -3007,7 +3007,7 @@
     display: flex;
     gap: 12px;
     align-items: center;
-    font-family: 'JetBrains Mono', monospace;
+    font-family: inherit; font-variant-numeric: tabular-nums;
     font-size: 10px;
     color: var(--text-dim);
   }
@@ -3539,7 +3539,7 @@
   margin-top: 20px;
   padding-top: 14px;
   margin-bottom: 8px;
-  font-family: sans-serif;
+  font-family: inherit;
 }
 .cp-section-label:first-child { border-top: none; margin-top: 0; }
 .cp-annotation {
@@ -3851,7 +3851,7 @@
 .perform-intro,
 .perform-empty {
   color: var(--text-secondary);
-  font-family: 'Barlow Condensed', sans-serif;
+  font-family: inherit;
   font-size: 13px;
   padding: 14px 16px;
   line-height: 1.5;
@@ -3868,7 +3868,7 @@
 
 
 .perform-row .row-segue {
-  font-family: 'JetBrains Mono', monospace; font-size: 9px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 9px;
   color: var(--accent-dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -3882,7 +3882,7 @@
 .perform-transport-row { display: flex; align-items: center; gap: 16px; }
 .perform-offset-group {
   display: flex; align-items: center; gap: 8px;
-  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 10px;
   color: var(--text-secondary);
 }
 .perform-offset-group input[type="range"] { width: 120px; }
@@ -3890,7 +3890,7 @@
 
 .perform-anchor-group {
   display: flex; align-items: center; gap: 6px;
-  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 10px;
   color: var(--text-secondary);
 }
 .perform-anchor-group input[type="number"] {
@@ -3899,13 +3899,13 @@
   border: 0.5px solid var(--border);
   border-radius: 4px;
   color: var(--text-primary);
-  font-family: 'JetBrains Mono', monospace; font-size: 11px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 11px;
   padding: 3px 6px;
 }
 .perform-anchor-group input[type="number"]:focus { outline: none; border-color: var(--accent); }
 .perform-anchor-unit { color: var(--text-dim); }
 .perform-anchor-reset {
-  font-family: 'JetBrains Mono', monospace; font-size: 9px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 9px;
   background: transparent;
   border: 0.5px solid var(--border);
   border-radius: 4px;
@@ -3929,7 +3929,7 @@
   background: var(--bg-card);
 }
 .queue-row-name {
-  font-family: 'Barlow Condensed', sans-serif; font-size: 13px;
+  font-family: inherit; font-size: 13px;
   color: var(--text-primary);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -3940,7 +3940,7 @@
 .queue-row-fill.anim { animation: queue-pulse 1.2s ease-in-out infinite; }
 @keyframes queue-pulse { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
 .queue-row-state {
-  font-family: 'JetBrains Mono', monospace; font-size: 10px;
+  font-family: inherit; font-variant-numeric: tabular-nums; font-size: 10px;
   color: var(--text-secondary); text-align: right;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -4018,7 +4018,7 @@
 
   /* Settings slider with its value beside it */
   .sp-range-control input[type=range] { width: 130px; }
-  .sp-range-val { min-width: 36px; text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-secondary); }
+  .sp-range-val { min-width: 36px; text-align: right; font-family: inherit; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text-secondary); }
 
   /* Perform list column header (sortable) */
   .perform-sort-bar { margin: 0 10px; background: transparent; }

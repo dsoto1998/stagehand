@@ -2574,7 +2574,7 @@ function renderPlaylistsTab() {
 
   const sortedPls = getSortedPlaylists();
   if (sortedPls.length === 0) {
-    plList.innerHTML = `<div style="padding: 16px 12px; font-family:'Barlow Condensed',sans-serif; font-size:13px; color:var(--text-dim);">No playlists yet</div>`;
+    plList.innerHTML = `<div style="padding: 16px 12px; font-size:13px; color:var(--text-dim);">No playlists yet</div>`;
   } else {
     sortedPls.forEach(pl => {
       plList.appendChild(buildPlaylistRow(pl));
