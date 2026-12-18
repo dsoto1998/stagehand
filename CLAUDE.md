@@ -19,7 +19,7 @@
 - **Artwork** — Embedded art extracted via jsmediatags; iTunes Search API fallback. Cached in IndexedDB `artwork` store.
 - **Waveform display** — Canvas-rendered, amplitude-colored. Peaks computed by Rust decoder (`compute_peaks`), cached in IDB.
 - **Library tabs** — Songs (virtual-scrolled compact rows), Artists (alphabetical list + drill-down), Playlists (empty state stub).
-- **Virtual scrolling** — Fixed `ROW_H=50px` rows, vanilla JS spacer-div approach. No external library.
+- **Virtual scrolling** — Fixed `ROW_H=56px` rows (must equal `--row-h` in style.css), vanilla JS spacer-div approach. No external library.
 - **Playback** — Play/pause, seek, per-track volume. Audio routed entirely through Rust (rodio). Web Audio API only used for metronome.
 - **Audio prefetch** — Next/prev track decoded on OS thread in background (`audio_prefetch` command). Cache hit avoids re-decode on play.
 - **Transpose** — Per-track semitone slider (−12 to +12) + cent fine-tune (±50¢) via click-to-open popover. Rubber Band C++ (vendored, compiled via `cc` crate) in Rust audio engine. Popover in both track card and miniplayer. Hold-to-repeat with acceleration on ±1¢ buttons.
@@ -329,7 +329,7 @@ Key behaviors:
 - Plugin latency: `listen('vst_latency', ...)` updates `#gp-plugin-latency` element.
 
 ### Virtual Scroll
-- `ROW_H = 50` px fixed row height.
+- `ROW_H = 56` px fixed row height — must equal the `--row-h` CSS token (see Design System → Sizes and shapes).
 - Spacer divs (top + bottom) size the scroll container; only visible rows are in the DOM.
 - `renamingActive` flag prevents re-render while an inline rename input is focused.
 - `renderVirtualList()` and `buildTrackRow()` are shared between Songs tab and Artist drill-down.
