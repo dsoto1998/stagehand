@@ -27,6 +27,7 @@
 - **Loop regions** — Loop toggle, in/out points, keyboard shortcuts.
 - **Metronome** — BPM input, tap tempo, subdivisions, beat flash, volume control. Uses Web Audio API lookahead scheduler.
 - **Master volume** — Global volume via Rust `audio_set_volume` command.
+- **Volume normalization** — Settings → Audio → "Even out song volume" (default on, `localStorage` `stagehand_normalize`). Each song is measured once in the background (`audio_measure_loudness`: EBU R128 integrated loudness + sample peak, `loudness.rs`; matches ffmpeg `ebur128`) and saved as `track.loudness`. On play, `loudness.js` sends a gain toward −14 LUFS (`audio_set_track_gain`), capped so the peak never passes full scale; the engine wraps every source in `TrackGain` so it covers stems, seek, pitch/speed restarts and Perform segues (`audio_queue_next` takes the next song's `gain`).
 - **Miniplayer** — Persistent bottom panel: track name, scrubbable progress bar, elapsed/total time, play/pause, prev/next, transpose + cent popover, master volume.
 - **Device picker** — WASAPI and ASIO output device selection (Windows).
 - **Keyboard shortcuts** — 15 configurable shortcuts (playback, loop, metronome, library) stored in `localStorage`. Editable via Settings panel.
@@ -72,6 +73,7 @@ stagehand/
 │       ├── click-utils.js       ← pure: deriveNumerator, buildClickSchedule (count-off + beat grid), applyCountVoice
 │       ├── menus.js             ← shared right-click menu placement (flip/clamp to window, submenus, Esc/blur close)
 │       ├── guide-voice.js       ← loads count-off voice WAVs from the user's guide-sample folder
+│       ├── loudness.js          ← volume normalization: background loudness scan, per-song gain, Settings toggle
 │       ├── midi-clock.js        ← MIDI Out settings + feeds Perform's click schedule to the Rust MIDI clock
 │       ├── metronome.js         ← Web Audio lookahead scheduler + tap tempo
 │       ├── waveform.js          ← Canvas waveform renderer
@@ -95,6 +97,7 @@ stagehand/
 │   │   ├── commands.rs          ← all #[tauri::command] handlers
 │   │   ├── live_input.rs        ← LiveInputEngine: cpal input→ring buffer→VST→output
 │   │   ├── vst_host.rs          ← VstHost: VST3 COM loading, processing, GUI (Windows)
+│   │   ├── loudness.rs          ← EBU R128 integrated loudness + `TrackGain` source wrapper (normalization)
 │   │   ├── click_track.rs       ← ClickJobQueue: worker thread, decode→mono WAV→sidecar→JSON, emits clicktrack_* events
 │   │   └── midi_out.rs          ← MidiOut: port open/close (midir) + timed MIDI beat-clock thread
 │   └── vendor/
@@ -220,6 +223,8 @@ All commands are in `src-tauri/src/commands.rs` and registered in `lib.rs`.
 | `audio_set_semitones` | Live pitch change (replays from current offset) |
 | `audio_set_speed` | Live speed change |
 | `audio_set_volume` | Live volume change |
+| `audio_set_track_gain` | Loudness-normalization gain for the playing song (linear, ramps in) |
+| `audio_measure_loudness` | Decode a file → `{lufs, peak}` (integrated LUFS or null if silent; sample peak) |
 | `audio_set_loop` | Set loop enabled/start/end |
 | `audio_get_devices` | List WASAPI + ASIO output devices |
 | `audio_set_device` | Switch output device |
@@ -291,6 +296,7 @@ All commands are in `src-tauri/src/commands.rs` and registered in `lib.rs`.
 | `click-utils.js` | Pure: `deriveNumerator`, `buildClickSchedule` (count-off + beat grid), `applyCountVoice`. Unit-tested. |
 | `menus.js` | `placeMenu` / `placeSubmenu` / `closeMenus` for every `.ctx-menu` (keeps menus on screen; Esc, blur and resize close them). |
 | `guide-voice.js` | Loads count-off voice numbers (1–7) from the user's guide-sample folder into the metronome. |
+| `loudness.js` | `initLoudness(tracks)` background scan, `applyGain(id)` (called by `TrackPlayer.play`), `gainFor(id)`, `normGain(lufs, peak)` (pure, tested), on/off setting. |
 | `midi-clock.js` | `initMidiClock()`: MIDI Out settings (`localStorage` `stagehand_midi_out`) and a `Metronome.onClickSchedule` listener that drives the `midi_clock_*` commands. |
 | `tauri-api.js` | `invoke()` / `listen()` / `convertFileSrc()` / `writeAudioFile()` / `scanLibraryDir()` shims over `window.__TAURI__` |
 | `artwork-manager.js` | Resolve artwork: IDB cache → embedded (jsmediatags) → iTunes Search API fallback |
@@ -387,6 +393,7 @@ Key behaviors:
   performCents:    Number|undefined,
   performSubdiv:   2|3|4|null,   // Perform click subdivision; null = quarter (default). Set ONLY from the Perform right-click menu
   guitarLevel:     Number|null,  // stems guitar level 0-1; null = follow Settings > Audio > Default guitar mix
+  loudness:        { lufs: Number|null, peak: Number } | undefined, // measured once for volume normalization (loudness.js)
   segueTo:         String|null,  // Perform: song this one flows straight into (its last 2 bars count the next song in; next song starts on beat one, no count-off)
   clickTrack:      { status: 'queued'|'analyzing'|'ready'|'error', numerator: Number, tempoBpm: Number|null, generatedAt: Number, anchorOverrideSec: Number|undefined } | undefined
                    // anchorOverrideSec: manual "click starts here" marker (seconds, song timeline),

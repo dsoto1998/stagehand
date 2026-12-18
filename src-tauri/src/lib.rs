@@ -2,6 +2,7 @@ pub mod audio;
 pub mod click_track;
 pub mod commands;
 pub mod live_input;
+pub mod loudness;
 pub mod midi_out;
 pub mod stems;
 pub mod vst_host;
@@ -85,6 +86,8 @@ pub fn run() {
             commands::audio_stop,
             commands::audio_seek,
             commands::audio_set_volume,
+            commands::audio_set_track_gain,
+            commands::audio_measure_loudness,
             commands::audio_set_semitones,
             commands::audio_set_speed,
             commands::audio_set_loop,
