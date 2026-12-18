@@ -637,25 +637,26 @@
     <div id="bb-right">
       <button id="mp-loop-btn" title="Loop editor" aria-label="Loop editor"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
       <div class="mp-vol-group">
-        <div class="mp-row mp-row-center">
-          <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
-          <input type="range" id="mp-vol" min="0" max="100" value="100" aria-label="Master volume" title="Master volume">
-          <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
-        </div>
+        <label class="mp-pill" title="Volume. Double-click for 100%">
+          <input type="range" id="mp-vol" min="0" max="100" value="100" aria-label="Master volume">
+          <span class="mp-pill-label"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg></span>
+          <span id="mp-vol-val" class="mp-pill-val">100%</span>
+        </label>
       </div>
       <div class="mp-speed-group">
-        <div class="mp-row mp-row-center">
-          <span class="mp-vol-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 18a9 9 0 0 1 18 0"/><line x1="12" y1="18" x2="17" y2="10"/><circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"/></svg></span>
-          <input type="range" id="mp-speed" min="0" max="100" value="50" step="1" title="Playback speed (resets on seek)" aria-label="Playback speed">
-          <span id="mp-speed-val" class="mp-speed-val">100%</span>
-        </div>
+        <label class="mp-pill" title="Speed (resets on seek). Double-click for 100%">
+          <input type="range" id="mp-speed" min="0" max="100" value="50" step="1" aria-label="Playback speed">
+          <span class="mp-pill-mark" style="left:50%" aria-hidden="true"></span>
+          <span class="mp-pill-label"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 18a9 9 0 0 1 18 0"/><line x1="12" y1="18" x2="17" y2="10"/><circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"/></svg></span>
+          <span id="mp-speed-val" class="mp-pill-val mp-speed-val">100%</span>
+        </label>
       </div>
       <div class="mp-guitar-group hidden" id="mp-guitar-group">
-        <div class="mp-row mp-row-center">
-          <span class="mp-vol-icon" title="Guitar level (separated stems)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.3 3.7l-3 3"/><path d="M14.5 9.5l-2-2L6.6 13.4a4.5 4.5 0 1 0 4 4z"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor" stroke="none"/></svg></span>
-          <input type="range" id="mp-guitar" min="0" max="100" value="30" step="1" title="Guitar level. Double-click to reset to 30%" aria-label="Guitar level">
-          <span id="mp-guitar-val" class="mp-guitar-val">30%</span>
-        </div>
+        <label class="mp-pill" title="Guitar level. Double-click for your default">
+          <input type="range" id="mp-guitar" min="0" max="100" value="30" step="1" aria-label="Guitar level">
+          <span class="mp-pill-label"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.3 3.7l-3 3"/><path d="M14.5 9.5l-2-2L6.6 13.4a4.5 4.5 0 1 0 4 4z"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor" stroke="none"/></svg></span>
+          <span id="mp-guitar-val" class="mp-pill-val mp-guitar-val">30%</span>
+        </label>
       </div>
       <div class="mp-row mp-xpose-row">
         <button class="xpose-btn" id="mp-xpose-dec" aria-label="Transpose down" title="Transpose down (Shift: −1¢, Ctrl+Shift: −10¢)">−</button>
