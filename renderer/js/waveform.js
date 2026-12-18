@@ -23,13 +23,30 @@ function _bgGradient(ctx, H) {
   return bg;
 }
 
+/** Device pixels per CSS pixel for `canvas`: the screen's devicePixelRatio
+ * times any CSS zoom on its ancestors (Settings → Display → scale). Canvases
+ * are backed at this density so they stay sharp on Retina / scaled displays. */
+export function canvasScale(canvas) {
+  const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  let zoom = 1;
+  try {
+    const w = canvas?.offsetWidth;
+    const r = canvas?.getBoundingClientRect?.().width;
+    if (w > 0 && r > 0) zoom = r / w;
+  } catch (_) { /* no DOM (tests) */ }
+  const s = dpr * zoom;
+  return Number.isFinite(s) && s > 0 ? Math.min(4, s) : 1;
+}
+
 // peaks: Float32Array or Array of 600 max-abs amplitude values (0–1) from Rust
 export function renderWaveform(canvas, peaks) {
   const ctx = canvas.getContext('2d');
   const W = canvas.offsetWidth || 600;
   const H = canvas.offsetHeight || 52;
-  canvas.width = W;
-  canvas.height = H;
+  const s = canvasScale(canvas);
+  canvas.width = Math.round(W * s);
+  canvas.height = Math.round(H * s);
+  ctx.setTransform(s, 0, 0, s, 0, 0);
 
   const mid = H / 2;
 
@@ -57,15 +74,18 @@ export function renderWaveform(canvas, peaks) {
   // Waveform — peaks are already reduced max-abs per bucket
   const n = peaks.length;
   const acc = _accent();
-  for (let i = 0; i < W; i++) {
-    const bucketIdx = Math.floor(i / W * n);
+  const cols = Math.round(W * s);   // one bar per device pixel
+  const bw = W / cols;
+  for (let c = 0; c < cols; c++) {
+    const i = c * bw;
+    const bucketIdx = Math.floor(c / cols * n);
     const amp = peaks[bucketIdx] || 0;
     const yMax = mid - amp * mid * 0.9;
     const yMin = mid + amp * mid * 0.9;
     const bright = Math.min(1, amp * 4);
     const k = 0.37 + bright * 0.63;  // dim quiet bars, full accent on loud ones
     ctx.fillStyle = _rgba(acc.map(c => Math.round(c * k)), 0.5 + bright * 0.5);
-    ctx.fillRect(i, yMax, 1, Math.max(1, yMin - yMax));
+    ctx.fillRect(i, yMax, bw, Math.max(1 / s, yMin - yMax));
   }
 
   // Center line
@@ -99,18 +119,21 @@ function _makeCanvas(W, H) {
   return c;
 }
 
-// Returns { dim, bright, W, H } or null when no peaks / zero dimensions.
-export function buildWaveformLayers(peaks, W, H) {
+// Returns { dim, bright, W, H, s } or null when no peaks / zero dimensions.
+// W/H are CSS pixels; the layers are backed at `s` device pixels per CSS pixel.
+export function buildWaveformLayers(peaks, W, H, s = 1) {
   if (!peaks || !peaks.length || W <= 0 || H <= 0) return null;
 
-  const dim    = _makeCanvas(W, H);
-  const bright = _makeCanvas(W, H);
+  const PW = Math.round(W * s), PH = Math.round(H * s);
+  const dim    = _makeCanvas(PW, PH);
+  const bright = _makeCanvas(PW, PH);
   const ctxD   = dim.getContext('2d');
   const ctxB   = bright.getContext('2d');
 
-  const mid  = H / 2;
-  const pad  = Math.round(H * 0.18);
-  const maxH = H - pad * 2;
+  // Drawn in device pixels: one bar per device pixel column.
+  const mid  = PH / 2;
+  const pad  = Math.round(PH * 0.18);
+  const maxH = PH - pad * 2;
   const n    = peaks.length;
 
   // Set colour once each — not inside the loop — then only draw geometry.
@@ -118,15 +141,15 @@ export function buildWaveformLayers(peaks, W, H) {
   ctxD.fillStyle = _rgba(acc, 0.28);
   ctxB.fillStyle = _rgba(acc, 1);
 
-  for (let i = 0; i < W; i++) {
-    const amp = peaks[Math.floor(i / W * n)] || 0;
+  for (let i = 0; i < PW; i++) {
+    const amp = peaks[Math.floor(i / PW * n)] || 0;
     const h   = Math.max(1, amp * maxH * 0.9);
     const y   = mid - h * 0.5;
     ctxD.fillRect(i, y, 1, h);
     ctxB.fillRect(i, y, 1, h);
   }
 
-  return { dim, bright, W, H };
+  return { dim, bright, W, H, s };
 }
 
 // Fast composite — draws dim layer full-width then clips bright layer to played region.
@@ -134,14 +157,17 @@ export function buildWaveformLayers(peaks, W, H) {
 export function renderPlayerWaveform(canvas, layers, progress, W, H) {
   W = W || canvas.offsetWidth || 600;
   H = H || canvas.offsetHeight || 36;
+  const s  = layers?.s || canvasScale(canvas);
+  const PW = Math.round(W * s), PH = Math.round(H * s);
 
-  if (canvas.width !== W || canvas.height !== H) {
-    canvas.width = W;
-    canvas.height = H;
+  if (canvas.width !== PW || canvas.height !== PH) {
+    canvas.width = PW;
+    canvas.height = PH;
   }
 
   const ctx     = canvas.getContext('2d');
-  const playedX = Math.round(progress * W);
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  const playedX = Math.round(progress * PW) / s;  // snap to a device pixel
   ctx.clearRect(0, 0, W, H);
 
   // If layers are stale (built at a different size), fall back to flat line
@@ -159,7 +185,7 @@ export function renderPlayerWaveform(canvas, layers, progress, W, H) {
   }
 
   // Unplayed background — full width, one drawImage call.
-  ctx.drawImage(layers.dim, 0, 0);
+  ctx.drawImage(layers.dim, 0, 0, W, H);
 
   // Played overlay — clip to [0, playedX] then blit bright layer.
   if (playedX > 0) {
@@ -167,7 +193,7 @@ export function renderPlayerWaveform(canvas, layers, progress, W, H) {
     ctx.beginPath();
     ctx.rect(0, 0, playedX, H);
     ctx.clip();
-    ctx.drawImage(layers.bright, 0, 0);
+    ctx.drawImage(layers.bright, 0, 0, W, H);
     ctx.restore();
   }
 }

@@ -7,7 +7,7 @@ import * as LibraryManager from './library-manager.js';
 import { TrackPlayer, players, registerStems, unregisterStems, hasStems, getGuitarLevel, setGuitarLevel, getDefaultGuitarLevel, setDefaultGuitarLevel, stemsInfo, loadingTracks } from './track-player.js';
 import { Metronome, TapTempo } from './metronome.js';
 import { VOICE_LANGUAGES, loadGuideVoice, getVoiceSettings, setVoiceSettings, defaultVoiceRoot } from './guide-voice.js';
-import { renderWaveform, buildWaveformLayers, renderPlayerWaveform } from './waveform.js';
+import { renderWaveform, buildWaveformLayers, renderPlayerWaveform, canvasScale } from './waveform.js';
 import * as ArtworkManager from './artwork-manager.js';
 import { listen, invoke, writeAudioFile, scanLibraryDir, convertFileSrc } from './tauri-api.js';
 import { initGuitarPanel } from './guitar-panel.js';
@@ -1371,7 +1371,7 @@ function _rebuildWaveformLayers() {
   const W = mpScrubBar.clientWidth;
   const H = mpScrubBar.clientHeight;
   if (W === 0) return;
-  _waveformLayers = buildWaveformLayers(currentPlayerPeaks, W, H);
+  _waveformLayers = buildWaveformLayers(currentPlayerPeaks, W, H, canvasScale(mpWaveformCanvas));
   _applyFrac(currentPlayProgress, W, H);
 }
 
@@ -3647,7 +3647,20 @@ function applyScale() {
     app.style.height = '';
   }
   document.getElementById('scale-val').textContent = (uiScale - 10) + '%';
+  // Canvases are backed at device-pixel density, which includes this zoom.
+  if (typeof currentPlayerPeaks !== 'undefined' && currentPlayerPeaks) requestAnimationFrame(() => drawPlayerWaveform());
 }
+
+// Re-render the player waveform when the screen's pixel density changes
+// (window dragged to a monitor with a different scale, or OS scaling changed).
+(function watchPixelDensity() {
+  if (typeof matchMedia !== 'function') return;
+  const arm = () => {
+    const mq = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    mq.addEventListener('change', () => { if (currentPlayerPeaks) drawPlayerWaveform(); arm(); }, { once: true });
+  };
+  arm();
+})();
 
 document.getElementById('scale-minus').addEventListener('click', () => {
   if (uiScale > SCALE_MIN) { uiScale -= SCALE_STEP; localStorage.setItem('uiScale', uiScale); applyScale(); fitSettingsPopup(); }

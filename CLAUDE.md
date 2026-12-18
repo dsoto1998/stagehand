@@ -419,7 +419,8 @@ tracks.push({ ...track, arrayBuffer: abForMemory });       // keep live copy
 "Stage" look (PR #30 colours, PR #31 sizes): warm near-black surfaces, one soft orange accent, big readable type for use from a music stand. Dark only by default; a light-mode override lives in `:root.light-mode`.
 
 ### Font
-- **Segoe UI Variable** (Windows 11 system font) everywhere — `body` sets `'Segoe UI Variable', 'Segoe UI', sans-serif`; controls `inherit`. No web fonts. Don't add others unless David asks.
+- **Segoe UI Variable** (Windows 11 system font) everywhere — `body` sets `'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif` (Apple's system font on Mac); controls `inherit`. No web fonts. Don't add others unless David asks.
+- **Smooth edges**: text is grayscale-antialiased on both platforms. Windows: `--disable-lcd-text` in `tauri.conf.json` `additionalBrowserArgs` (no ClearType colour fringes; the arg string must keep wry's default `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`). Mac: `-webkit-font-smoothing: antialiased` on `body`. SVGs use `shape-rendering: geometricPrecision`. Canvases are backed at device-pixel density (`waveform.js canvasScale()` = devicePixelRatio × CSS zoom) and redrawn when it changes.
 - Base size 15px. Panel titles 34px/700, logo 21px/700, row names 16px, nav items 16px.
 - Labels and column headers are sentence case (no `text-transform: uppercase`, no letter-spacing).
 
