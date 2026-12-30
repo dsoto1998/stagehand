@@ -80,6 +80,9 @@ jobs:
             throw "sidecar build did not produce beat_detect.exe"
           }
 
+      - name: Check the packaged beat detector works
+        run: python sidecar/ci/smoke_test.py src-tauri/binaries/beat_detect
+
       - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
