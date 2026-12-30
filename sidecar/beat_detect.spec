@@ -1,0 +1,140 @@
+# PyInstaller spec for the Stagehand beat-detection sidecar.
+#
+# Build (from repo root, inside the Python 3.10 venv):
+#   pyinstaller sidecar/beat_detect.spec --noconfirm --distpath sidecar/dist --workpath sidecar/build
+#
+# Produces sidecar/dist/beat_detect/beat_detect.exe  (+ _internal/).
+# The release workflow renames the folder to the Tauri sidecar triple and copies
+# it under src-tauri/binaries/.
+
+import os
+
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
+
+SCRIPT = os.path.join(SPECPATH, "beat_detect.py")
+
+datas = []
+binaries = []
+hiddenimports = []
+
+# madmom ships compiled Cython extensions whose transitive imports PyInstaller
+# cannot follow; pull the whole package in explicitly.
+hiddenimports += collect_submodules("madmom")
+hiddenimports += [
+    "madmom.processors",
+    "madmom.ml.hmm",
+    "madmom.features.beats",
+    "madmom.features.beats_hmm",
+    "madmom.features.downbeats",
+    "madmom.audio.signal",
+    "madmom.audio.spectrogram",
+    "madmom.audio.filters",
+    "madmom.audio.stft",
+]
+# madmom's pretrained models are CC BY-NC-SA (non-commercial), which does not fit
+# Stagehand's GPL license. Only the DBN code is used, never the models, so keep
+# them out of the packaged app.
+_MADMOM_MODELS = os.path.join("madmom", "models")
+datas += [d for d in collect_data_files("madmom") if _MADMOM_MODELS not in os.path.normpath(d[0])]
+
+# BeatNet is an optional local-only engine (not installable on Python 3.10 — it
+# pins numba==0.54.1). Bundle its weights + submodules only if it happens to be
+# present; the frozen build the app ships never uses it.
+try:
+    import BeatNet  # noqa: F401
+    datas += collect_data_files("BeatNet")
+    hiddenimports += collect_submodules("BeatNet")
+except Exception:
+    pass
+
+# Beat This! (the default engine). Its checkpoint is normally fetched from the
+# network on first use and cached under ~/.cache/torch/hub/checkpoints — no good
+# in a frozen build, which must work offline and cannot rely on a user cache.
+# Bundle the weights and resolve them locally at runtime (see run_beat_this).
+hiddenimports += collect_submodules("beat_this")
+datas += collect_data_files("beat_this")
+
+_BT_CKPT = os.path.join(
+    os.path.expanduser("~"), ".cache", "torch", "hub", "checkpoints",
+    "beat_this-final0.ckpt",
+)
+if os.path.exists(_BT_CKPT):
+    datas += [(_BT_CKPT, "beat_this_checkpoints")]
+else:
+    raise SystemExit(
+        f"Beat This checkpoint not found at {_BT_CKPT}.\n"
+        "Fetch it once before freezing, e.g.:\n"
+        "  python -c \"from beat_this.inference import File2Beats; File2Beats(device='cpu')\""
+    )
+
+# librosa / soundfile / sklearn runtime data + libs.
+datas += collect_data_files("librosa")
+datas += collect_data_files("soundfile")
+binaries += collect_dynamic_libs("soundfile")
+hiddenimports += collect_submodules("sklearn")
+hiddenimports += ["sklearn.utils._typedefs", "sklearn.neighbors._partition_nodes"]
+
+# torch CPU runtime.
+binaries += collect_dynamic_libs("torch")
+hiddenimports += ["torch"]
+
+block_cipher = None
+
+a = Analysis(
+    [SCRIPT],
+    pathex=[SPECPATH],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    # NOTE: pyaudio is NOT excluded — BeatNet imports it unconditionally at module
+    # load (for its streaming mode) even though beat_detect.py only uses offline
+    # mode. Excluding it breaks `import BeatNet` in the frozen build too.
+    # Do NOT try to shrink the bundle by excluding torch subpackages. torch is
+    # ~2.6GB of it and the temptation is obvious, but every attempt measured
+    # here broke the frozen binary at runtime while the BUILD STILL SUCCEEDED:
+    #
+    #   torch.distributed  -> "No module named 'torch.distributed'"
+    #   torch.testing      -> "No module named 'torch.testing'"
+    #
+    # torch pulls these in during `import torch` itself. A successful build
+    # proves nothing; only running the frozen exe against a real track does.
+    # Shrinking this bundle needs a different approach (exporting the model to
+    # ONNX and dropping the torch runtime), not exclusion.
+    excludes=["tkinter", "matplotlib", "PyQt5", "PySide2", "IPython"],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="beat_detect",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="beat_detect",
+)
